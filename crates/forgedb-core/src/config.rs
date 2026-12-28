@@ -30,6 +30,12 @@ pub struct Config {
     pub database: DatabaseConfig,
     /// Logging settings.
     pub log: LogConfig,
+    /// Authentication settings.
+    ///
+    /// Secrets are absent by design: the JWT signing key and the service-role
+    /// key are read from the environment only, so a committed `forgedb.toml`
+    /// cannot carry them.
+    pub auth: AuthConfig,
 }
 
 /// HTTP listener settings.
@@ -64,6 +70,25 @@ pub struct DatabaseConfig {
     pub max_readers: usize,
 }
 
+/// Authentication settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct AuthConfig {
+    /// Whether `POST /auth/v1/signup` accepts new accounts.
+    pub signup_enabled: bool,
+    /// Lifetime of an access token, in seconds. Short by design: an access
+    /// token cannot be revoked, so its window is its only bound.
+    pub access_token_ttl_seconds: u64,
+    /// Lifetime of a refresh token, in seconds.
+    pub refresh_token_ttl_seconds: u64,
+    /// Minimum accepted password length, in characters.
+    pub password_min_length: usize,
+    /// The `iss` claim written into, and required of, access tokens.
+    pub issuer: String,
+    /// Maximum auth requests accepted per client address per minute.
+    pub rate_limit_per_minute: u32,
+}
+
 /// Logging settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -92,6 +117,20 @@ impl Default for DatabaseConfig {
             migrations_path: PathBuf::from("migrations"),
             busy_timeout_ms: 5_000,
             max_readers: 4,
+        }
+    }
+}
+
+impl Default for AuthConfig {
+    fn default() -> Self {
+        Self {
+            signup_enabled: true,
+            access_token_ttl_seconds: 3_600,
+            refresh_token_ttl_seconds: 60 * 60 * 24 * 30,
+            // NIST SP 800-63B's floor for a user-chosen secret.
+            password_min_length: 8,
+            issuer: "forgedb".to_owned(),
+            rate_limit_per_minute: 30,
         }
     }
 }
@@ -178,6 +217,34 @@ impl Config {
                 Error::config_value("database.max_readers", "expected a connection count")
             })?;
         }
+        if let Some(raw) = get("AUTH_SIGNUP_ENABLED") {
+            self.auth.signup_enabled = parse_bool(&raw).ok_or_else(|| {
+                Error::config_value("auth.signup_enabled", "expected true or false")
+            })?;
+        }
+        if let Some(raw) = get("AUTH_ACCESS_TOKEN_TTL_SECONDS") {
+            self.auth.access_token_ttl_seconds = raw.parse().map_err(|_| {
+                Error::config_value("auth.access_token_ttl_seconds", "expected a second count")
+            })?;
+        }
+        if let Some(raw) = get("AUTH_REFRESH_TOKEN_TTL_SECONDS") {
+            self.auth.refresh_token_ttl_seconds = raw.parse().map_err(|_| {
+                Error::config_value("auth.refresh_token_ttl_seconds", "expected a second count")
+            })?;
+        }
+        if let Some(raw) = get("AUTH_PASSWORD_MIN_LENGTH") {
+            self.auth.password_min_length = raw.parse().map_err(|_| {
+                Error::config_value("auth.password_min_length", "expected a character count")
+            })?;
+        }
+        if let Some(raw) = get("AUTH_ISSUER") {
+            self.auth.issuer = raw;
+        }
+        if let Some(raw) = get("AUTH_RATE_LIMIT_PER_MINUTE") {
+            self.auth.rate_limit_per_minute = raw.parse().map_err(|_| {
+                Error::config_value("auth.rate_limit_per_minute", "expected a request count")
+            })?;
+        }
         if let Some(raw) = get("LOG_FILTER") {
             self.log.filter = raw;
         }
@@ -207,6 +274,29 @@ impl Config {
                 "database.max_readers",
                 "must be greater than 0",
             ));
+        }
+        if self.auth.access_token_ttl_seconds == 0 {
+            return Err(Error::config_value(
+                "auth.access_token_ttl_seconds",
+                "must be greater than 0",
+            ));
+        }
+        if self.auth.refresh_token_ttl_seconds < self.auth.access_token_ttl_seconds {
+            return Err(Error::config_value(
+                "auth.refresh_token_ttl_seconds",
+                "must be at least as long as the access token lifetime",
+            ));
+        }
+        if self.auth.password_min_length < 8 {
+            // Raising this is fine; lowering it is not. A deployment that wants
+            // weaker passwords has to change ForgeDB, not its config file.
+            return Err(Error::config_value(
+                "auth.password_min_length",
+                "must be at least 8",
+            ));
+        }
+        if self.auth.issuer.trim().is_empty() {
+            return Err(Error::config_value("auth.issuer", "must not be empty"));
         }
         if self.log.filter.trim().is_empty() {
             return Err(Error::config_value("log.filter", "must not be empty"));

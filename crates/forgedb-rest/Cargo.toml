@@ -11,6 +11,8 @@ repository.workspace = true
 forgedb-core = { workspace = true }
 forgedb-db = { workspace = true }
 forgedb-sql = { workspace = true }
+forgedb-auth = { workspace = true }
+forgedb-rls = { workspace = true }
 axum = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -22,6 +24,7 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+forgedb-rls = { workspace = true }
 
 [lints]
 workspace = true

@@ -4,6 +4,8 @@ members = [
     "crates/forgedb-core",
     "crates/forgedb-db",
     "crates/forgedb-sql",
+    "crates/forgedb-rls",
+    "crates/forgedb-auth",
     "crates/forgedb-rest",
     "crates/forgedb-cli",
 ]
@@ -19,11 +21,21 @@ repository = "https://github.com/tatseek/ForgeDB"
 forgedb-core = { path = "crates/forgedb-core" }
 forgedb-db = { path = "crates/forgedb-db" }
 forgedb-sql = { path = "crates/forgedb-sql" }
+forgedb-rls = { path = "crates/forgedb-rls" }
+forgedb-auth = { path = "crates/forgedb-auth" }
 forgedb-rest = { path = "crates/forgedb-rest" }
 
 axum = "0.8"
 rusqlite = { version = "0.44", features = ["bundled"] }
 sha2 = "0.10"
+argon2 = "0.6"
+# `rust_crypto` rather than the default: it is pure Rust, matching the rest of
+# the build, and it must be chosen explicitly — jsonwebtoken panics at the first
+# signature if no provider is selected. PEM support is not needed: ForgeDB signs
+# with HS256 and a raw secret.
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
+rand = "0.10"
+subtle = "2.6"
 clap = { version = "4", features = ["derive", "env"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }

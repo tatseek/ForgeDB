@@ -45,6 +45,17 @@ the host. Internal failures are logged and returned as a generic 500.
 | `constraint_violation` | 409 | Unique, foreign-key, not-null or check constraint |
 | `database_busy` | 503 | Write lock held by another process beyond the busy timeout |
 | `internal_error` | 500 | Unexpected failure; the cause is logged, not returned |
+| `invalid_token` | 401 | An access token was presented and rejected — expired, forged, malformed, or not ours. One code for every reason. |
+| `not_authenticated` | 401 | The route requires a credential and none was sent |
+| `invalid_credentials` | 400 | Wrong password, or no such address. Deliberately not distinguished. |
+| `invalid_refresh_token` | 401 | The refresh or recovery token is unknown, expired, or already used |
+| `invalid_email` | 400 | The address is not usable |
+| `weak_password` | 400 | The password does not meet `auth.password_min_length` |
+| `user_already_exists` | 409 | An account already exists for this address |
+| `signup_disabled` | 403 | `auth.signup_enabled` is false |
+| `unsupported_grant_type` | 400 | `grant_type` is neither `password` nor `refresh_token` |
+| `insufficient_privilege` | 403 | Row-level security refuses this operation on this table. Uniform: it never says which policy, or whether one exists. |
+| `too_many_requests` | 429 | The auth rate limit for this client address was reached |
 
 Responses produced *before* a handler runs — a 404 from routing, a 413 from the
 body-size layer — carry no body.
@@ -99,6 +110,109 @@ disclosed, only its reachability.
 $ curl -s http://127.0.0.1:8080/health
 {"status":"ok","version":"0.0.1","uptime_seconds":3,"database":"ok"}
 ```
+
+---
+
+### Authentication
+
+Shapes follow Supabase's GoTrue closely enough that its client libraries work.
+The deviations are listed in `COMPATIBILITY.md`; the design is in
+`AUTH_DESIGN.md`.
+
+Every route below is rate-limited per client address
+(`auth.rate_limit_per_minute`, default 30), answering 429 when the window is
+full.
+
+#### How a caller identifies itself
+
+| Header | Carries |
+|---|---|
+| `Authorization: Bearer <access token>` | an authenticated user |
+| `Authorization: Bearer <service-role key>` | the service role |
+| `apikey: <service-role key>` | the service role |
+
+A credential that is present and wrong is **401**, never a fall back to
+anonymous. Sending no credential at all is anonymous, which is a valid identity
+that policies can admit or refuse.
+
+#### `POST /auth/v1/signup`
+
+Body: `{"email": "...", "password": "..."}` → **200** with a session.
+
+| Code | When |
+|---|---|
+| 200 | Account created and signed in |
+| 400 | `invalid_email`, `weak_password`, `invalid_body` |
+| 403 | `signup_disabled` |
+| 409 | `user_already_exists` |
+
+#### `POST /auth/v1/token?grant_type=password`
+
+Body: `{"email": "...", "password": "..."}` → **200** with a session.
+A wrong password and an unknown address both return 400 `invalid_credentials`,
+with identical bodies.
+
+#### `POST /auth/v1/token?grant_type=refresh_token`
+
+Body: `{"refresh_token": "..."}` → **200** with a session.
+
+The presented token is consumed and replaced. Presenting a spent one returns 401
+and revokes every session descended from the same sign-in — see
+[ADR-0016](DECISIONS.md).
+
+#### The session body
+
+```json
+{
+  "access_token": "<jwt>",
+  "token_type": "bearer",
+  "expires_in": 3600,
+  "expires_at": 1798761600,
+  "refresh_token": "<64 hex characters>",
+  "user": { "id": "<uuid>", "email": "ada@example.com", "created_at": "..." }
+}
+```
+
+#### `POST /auth/v1/logout`
+
+Body: `{"refresh_token": "..."}` → **204**, whether or not the token was known.
+Revokes the whole session family.
+
+#### `GET /auth/v1/user`
+
+Requires a user access token. → **200** `{"id", "email", "created_at"}`, or 401.
+The service role has no account, so it gets 401 here too.
+
+#### `POST /auth/v1/recover`
+
+Body: `{"email": "..."}` → **200**.
+
+- Anonymous caller: always `{}`, registered or not.
+- Service-role caller: `{"recovery": {"token", "expires_at", "user_id"}}` or
+  `{"recovery": null}`. ForgeDB has no mail transport and will not log a
+  credential, so the token is handed to the operator to deliver.
+
+#### `POST /auth/v1/reset`
+
+Body: `{"token": "<recovery token>", "password": "..."}` → **204**. Single use,
+expires after an hour, and revokes every session for the account.
+
+---
+
+### Row-level security
+
+Every data request resolves an access decision before any SQL is built. For a
+table **without** RLS enabled nothing changes. For one with it enabled:
+
+| Outcome | Response |
+|---|---|
+| A policy admits some rows | the policy predicate is ANDed with the caller's filters |
+| A policy admits no rows | 403 `insufficient_privilege` |
+| No policy covers the command | 403 `insufficient_privilege` |
+| A write produces a row the policy refuses | 403, and the write is rolled back |
+
+The 403 is uniform: it names no policy, no column, and does not reveal whether a
+policy exists. Policies are declared in migrations; see `RLS_DESIGN.md`.
 
 ---
 
@@ -294,4 +408,5 @@ Boolean composition (`and`, `or`, `not`), bulk insert, upsert
 embedding, computed columns, and single-object responses
 (`Accept: application/vnd.pgrst.object+json`).
 
-Authentication and row-level security: Chunk D.
+On the auth side: OAuth providers, magic links, MFA, email delivery, and user
+metadata beyond id, address and creation time.

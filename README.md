@@ -10,15 +10,16 @@ and validated path to PostgreSQL.
 
 > **Experimental — pre-release.** Today ForgeDB runs a persistent embedded
 > SQLite database with schema migrations, full CRUD over a PostgREST-shaped
-> query grammar, and a PostgreSQL-facing type mapping verified against a real
-> PostgreSQL instance.
+> query grammar, a PostgreSQL-facing type mapping verified against a real
+> PostgreSQL instance, email-and-password authentication, and row-level
+> security.
 >
-> **There is no authentication and no row-level security.** Any caller that can
-> reach the port can read and write any table. ForgeDB binds loopback by default
-> for this reason; do not expose it. See
-> [`docs/ROADMAP.md`](docs/ROADMAP.md) for what is being built and
-> [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md) for what is actually proven
-> to work.
+> **It has not been audited, and there is no TLS.** ForgeDB binds loopback by
+> default; put a reverse proxy in front of it or do not expose it. See
+> [`docs/SECURITY.md`](docs/SECURITY.md) for the implemented controls and the
+> deliberate trade-offs, [`docs/ROADMAP.md`](docs/ROADMAP.md) for what is being
+> built, and [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md) for what is
+> actually proven to work.
 >
 > ForgeDB is **not** a drop-in replacement for Supabase, PostgREST, GoTrue or
 > PostgreSQL, and will not be described as one without conformance evidence.
@@ -93,6 +94,57 @@ The rows are in `forgedb.db` and survive a restart.
 Migrations are forward-only and checksummed: editing one that has already been
 applied fails startup rather than leaving the schema and the files disagreeing.
 
+## Accounts and row-level security
+
+Signing up returns a session. The access token goes on data requests; the
+refresh token buys the next one.
+
+```console
+$ curl -s -X POST http://127.0.0.1:8080/auth/v1/signup \
+    -H 'Content-Type: application/json' \
+    -d '{"email":"ada@example.com","password":"correct horse battery staple"}'
+{"access_token":"eyJ...","token_type":"bearer","expires_in":3600,
+ "expires_at":1798761600,"refresh_token":"9f3c...",
+ "user":{"id":"3f1c...","email":"ada@example.com","created_at":"..."}}
+```
+
+Policies are written in migrations, so they are versioned and reviewed with the
+schema they protect:
+
+```sql
+INSERT OR IGNORE INTO _forgedb_rls (table_name) VALUES ('notes');
+
+INSERT INTO _forgedb_policies
+    (table_name, name, command, using_expression, check_expression)
+VALUES
+    ('notes', 'select_own', 'select', 'owner = auth.uid()', NULL),
+    ('notes', 'insert_own', 'insert', NULL, 'owner = auth.uid()');
+```
+
+```console
+$ curl -s http://127.0.0.1:8080/rest/v1/notes -H "Authorization: Bearer $TOKEN"
+[{"id":1,"owner":"3f1c...","body":"ada's note"}]
+```
+
+Ada sees her own rows and no others. An attempt to insert a row owned by someone
+else is refused and rolled back; an anonymous request gets a 403 that names no
+policy and reveals nothing about whether one exists.
+
+Three things worth knowing before relying on it:
+
+- **A table without RLS enabled is unrestricted**, exactly as in PostgreSQL.
+  Enabling it is an explicit act.
+- **Enabling RLS with no policy locks the table.** A typo in a policy locks it
+  too, rather than opening it ([ADR-0014](docs/DECISIONS.md)).
+- **The service role is a separate key**, `FORGEDB_SERVICE_ROLE_KEY`, not a
+  claim inside a token. Unset means the bypass does not exist
+  ([ADR-0012](docs/DECISIONS.md)).
+
+The policy language is a small closed grammar, not SQL — it compiles to bound
+parameters and nothing in a policy is ever spliced into a statement as text.
+Full reference: [`docs/RLS_DESIGN.md`](docs/RLS_DESIGN.md) and
+[`docs/AUTH_DESIGN.md`](docs/AUTH_DESIGN.md).
+
 ### Query grammar
 
 `eq`, `neq`, `gt`, `gte`, `lt`, `lte`, `like`, `ilike`, `in`, `is`, plus
@@ -102,9 +154,8 @@ Filters combine with AND. Full reference: [`docs/API_SPEC.md`](docs/API_SPEC.md)
 ### Two things that differ from PostgREST
 
 **An unfiltered `PATCH` or `DELETE` is refused** with 400, where PostgREST
-applies it to every row. With no authentication in front of it, a client that
-drops a query parameter would otherwise wipe a table
-([ADR-0009](docs/DECISIONS.md)).
+applies it to every row. A client that drops a query parameter would otherwise
+wipe a table ([ADR-0009](docs/DECISIONS.md)).
 
 **Unmapped column types are refused**, not passed through. `NUMERIC` is exact in
 PostgreSQL and has no SQLite equivalent, so ForgeDB returns 501 rather than
@@ -132,8 +183,21 @@ the repository root. Precedence is defaults < file < environment.
 | `database.migrations_path` | `FORGEDB_DATABASE_MIGRATIONS_PATH` | `migrations` |
 | `database.busy_timeout_ms` | `FORGEDB_DATABASE_BUSY_TIMEOUT_MS` | `5000` |
 | `database.max_readers` | `FORGEDB_DATABASE_MAX_READERS` | `4` |
+| `auth.signup_enabled` | `FORGEDB_AUTH_SIGNUP_ENABLED` | `true` |
+| `auth.access_token_ttl_seconds` | `FORGEDB_AUTH_ACCESS_TOKEN_TTL_SECONDS` | `3600` |
+| `auth.refresh_token_ttl_seconds` | `FORGEDB_AUTH_REFRESH_TOKEN_TTL_SECONDS` | `2592000` |
+| `auth.password_min_length` | `FORGEDB_AUTH_PASSWORD_MIN_LENGTH` | `8` |
+| `auth.issuer` | `FORGEDB_AUTH_ISSUER` | `forgedb` |
+| `auth.rate_limit_per_minute` | `FORGEDB_AUTH_RATE_LIMIT_PER_MINUTE` | `30` |
 | `log.filter` | `FORGEDB_LOG_FILTER` | `info` |
 | `log.json` | `FORGEDB_LOG_JSON` | `false` |
+
+Two secrets are environment-only and have no config-file equivalent:
+
+| Variable | Effect if unset |
+|---|---|
+| `FORGEDB_JWT_SECRET` | an ephemeral key is used, with a warning; every restart signs everyone out |
+| `FORGEDB_SERVICE_ROLE_KEY` | the service role is unavailable and policy cannot be bypassed |
 
 `RUST_LOG` overrides `log.filter`. The config file path itself comes from
 `--config` or `FORGEDB_CONFIG`.
@@ -154,6 +218,8 @@ cargo test --workspace
 crates/forgedb-core/   configuration, errors, telemetry
 crates/forgedb-db/     connection pool, transactions, migrations, schema
 crates/forgedb-sql/    query grammar, type mapping, SQL generation
+crates/forgedb-auth/   passwords, access tokens, sessions
+crates/forgedb-rls/    policy parsing, resolution, enforcement decisions
 crates/forgedb-rest/   routes, request parsing, response formatting
 crates/forgedb-cli/    the `forgedb` binary
 docs/                  architecture, compatibility, API, security, decisions
@@ -173,7 +239,9 @@ the dependency rules.
 | [DATABASE_DESIGN.md](docs/DATABASE_DESIGN.md) | Engine, pooling, transactions, migrations, type handling |
 | [COMPATIBILITY.md](docs/COMPATIBILITY.md) | What is proven to work, and known engine limitations |
 | [API_SPEC.md](docs/API_SPEC.md) | Endpoint contracts |
-| [SECURITY.md](docs/SECURITY.md) | Implemented controls and what is not yet implemented |
+| [AUTH_DESIGN.md](docs/AUTH_DESIGN.md) | Identities, passwords, tokens, sessions, recovery |
+| [RLS_DESIGN.md](docs/RLS_DESIGN.md) | The policy grammar, enforcement, and how it fails closed |
+| [SECURITY.md](docs/SECURITY.md) | Implemented controls, trade-offs, and what is absent |
 | [TESTING_STRATEGY.md](docs/TESTING_STRATEGY.md) | Suites, conventions, commands |
 | [ROADMAP.md](docs/ROADMAP.md) | Milestones and exit criteria |
 | [DECISIONS.md](docs/DECISIONS.md) | Decision records, including the driver choice |

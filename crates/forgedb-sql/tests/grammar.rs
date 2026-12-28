@@ -10,8 +10,8 @@
 use forgedb_core::config::DatabaseConfig;
 use forgedb_db::{Database, Migration, Schema, Value};
 use forgedb_sql::{
-    Operator, QueryError, Selection, build_delete, build_insert, build_select, build_update,
-    parse_query,
+    Access, Operator, QueryError, Selection, build_delete, build_insert, build_select,
+    build_update, parse_query,
 };
 
 const SCHEMA: &str = "CREATE TABLE items (
@@ -277,7 +277,7 @@ async fn generated_sql_binds_every_value() {
             1000,
         )
         .unwrap();
-        let statement = build_select(table, &query, 1000);
+        let statement = build_select(table, &query, 1000, &Access::Unrestricted).unwrap();
 
         assert!(
             !statement.sql.contains("sam"),
@@ -303,7 +303,7 @@ async fn generated_sql_binds_every_value() {
 async fn select_projects_named_columns_in_order() {
     with_items!(|table| {
         let query = parse_query(table, &pairs(&[("select", "name,id")]), 1000).unwrap();
-        let statement = build_select(table, &query, 1000);
+        let statement = build_select(table, &query, 1000, &Access::Unrestricted).unwrap();
         assert!(
             statement
                 .sql
@@ -312,7 +312,7 @@ async fn select_projects_named_columns_in_order() {
 
         // Unqualified selects list columns rather than using `*`, so response
         // order is the schema's.
-        let all = build_select(table, &Default::default(), 1000);
+        let all = build_select(table, &Default::default(), 1000, &Access::Unrestricted).unwrap();
         assert!(
             all.sql.starts_with("SELECT \"id\", \"name\", \"note\""),
             "{}",
@@ -325,7 +325,7 @@ async fn select_projects_named_columns_in_order() {
 async fn like_declares_an_escape_character() {
     with_items!(|table| {
         let query = parse_query(table, &pairs(&[("name", "like.100%")]), 1000).unwrap();
-        let statement = build_select(table, &query, 1000);
+        let statement = build_select(table, &query, 1000, &Access::Unrestricted).unwrap();
         assert!(
             statement.sql.contains("ESCAPE"),
             "the escape character must be declared or the escaping is inert: {}",
@@ -339,7 +339,7 @@ async fn mutations_without_a_filter_are_refused() {
     with_items!(|table| {
         let unfiltered = parse_query(table, &[], 1000).unwrap();
 
-        let error = build_delete(table, &unfiltered, None).unwrap_err();
+        let error = build_delete(table, &unfiltered, None, &Access::Unrestricted).unwrap_err();
         assert!(
             matches!(error, QueryError::UnfilteredMutation { verb: "DELETE" }),
             "got {error:?}"
@@ -350,6 +350,7 @@ async fn mutations_without_a_filter_are_refused() {
             &[("name".into(), Value::Text("x".into()))],
             &unfiltered,
             None,
+            &Access::Unrestricted,
         )
         .unwrap_err();
         assert!(
@@ -359,13 +360,14 @@ async fn mutations_without_a_filter_are_refused() {
 
         // With a filter, both build.
         let filtered = parse_query(table, &pairs(&[("id", "eq.1")]), 1000).unwrap();
-        assert!(build_delete(table, &filtered, None).is_ok());
+        assert!(build_delete(table, &filtered, None, &Access::Unrestricted).is_ok());
         assert!(
             build_update(
                 table,
                 &[("name".into(), Value::Text("x".into()))],
                 &filtered,
-                None
+                None,
+                &Access::Unrestricted,
             )
             .is_ok(),
         );
@@ -375,7 +377,14 @@ async fn mutations_without_a_filter_are_refused() {
 #[tokio::test]
 async fn returning_is_appended_only_when_asked_for() {
     with_items!(|table| {
-        let plain = build_insert(table, &["name".into()], vec![Value::Text("x".into())], None);
+        let plain = build_insert(
+            table,
+            &["name".into()],
+            vec![Value::Text("x".into())],
+            None,
+            &Access::Unrestricted,
+        )
+        .unwrap();
         assert!(!plain.sql.contains("RETURNING"));
 
         let selection = Selection::All;
@@ -384,7 +393,9 @@ async fn returning_is_appended_only_when_asked_for() {
             &["name".into()],
             vec![Value::Text("x".into())],
             Some(&selection),
-        );
+            &Access::Unrestricted,
+        )
+        .unwrap();
         assert!(
             with_rows.sql.contains("RETURNING \"id\", \"name\""),
             "{}",
@@ -412,7 +423,7 @@ async fn identifiers_with_quotes_are_doubled_in_generated_sql() {
     let schema = db.schema().await.unwrap();
     let table = schema.table("od\"d").expect("awkward table name resolves");
     let query = parse_query(table, &pairs(&[("select", "we\"ird")]), 1000).unwrap();
-    let statement = build_select(table, &query, 1000);
+    let statement = build_select(table, &query, 1000, &Access::Unrestricted).unwrap();
 
     assert!(statement.sql.contains("\"we\"\"ird\""), "{}", statement.sql);
     assert!(statement.sql.contains("\"od\"\"d\""), "{}", statement.sql);

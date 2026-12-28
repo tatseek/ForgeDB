@@ -37,6 +37,13 @@ pub async fn run(mut config: Config, args: StartArgs) -> Result<(), Box<dyn std:
     let db = Database::open(&config.database).await?;
     tracing::info!(path = %config.database.path.display(), "database opened");
 
+    // ForgeDB's own tables first: a project's migrations may declare policies,
+    // and the tables those rows live in have to exist before they run.
+    let auth = forgedb_rest::prepare(&db, &config.auth, |key| std::env::var(key).ok()).await?;
+    if !auth.service_role().is_configured() {
+        tracing::info!("no service-role key configured; policy cannot be bypassed");
+    }
+
     if args.skip_migrations {
         tracing::warn!("skipping migrations at operator request");
     } else {
@@ -53,7 +60,7 @@ pub async fn run(mut config: Config, args: StartArgs) -> Result<(), Box<dyn std:
         );
     }
 
-    let state = AppState::new(db.clone());
+    let state = AppState::new(db.clone(), auth, config.auth.rate_limit_per_minute);
     let server = Server::bind(&config.server, state).await?;
     let addr = server.local_addr()?;
     tracing::info!(%addr, "forgedb listening");

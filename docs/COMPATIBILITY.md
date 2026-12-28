@@ -123,11 +123,24 @@ All tested by `crates/forgedb-sql/tests/grammar.rs` and
 | Missing directory is not an error | Supported | `migrations.rs::a_missing_migrations_directory_is_not_an_error` | |
 | No `down` migrations | **Unsupported** | — | Deliberate; see ADR-0005 |
 
-## Authentication — all Planned
+## Authentication
 
-`POST /auth/v1/signup`, `/auth/v1/token`, `/auth/v1/logout`, `/auth/v1/recover`
-and `GET /auth/v1/user`. OAuth providers are **Unsupported** for the first
-release.
+| Capability | Status | Notes |
+|---|---|---|
+| `POST /auth/v1/signup` | Supported | 409 for an existing address; see "Known differences" |
+| `POST /auth/v1/token?grant_type=password` | Supported | |
+| `POST /auth/v1/token?grant_type=refresh_token` | Supported | rotating, single use |
+| `POST /auth/v1/logout` | Supported | revokes the session family |
+| `GET /auth/v1/user` | Supported | id, email, created_at only |
+| `POST /auth/v1/recover` | Partial | issues a token; ForgeDB cannot deliver it |
+| `POST /auth/v1/reset` | Supported | ForgeDB-specific path; GoTrue uses `PUT /user` |
+| Access token as HS256 JWT | Supported | algorithm pinned; `role` verified |
+| `apikey` header | Supported | carries the service-role key |
+| User metadata, `app_metadata` | Unsupported | |
+| Phone, magic link, OTP, MFA | Unsupported | |
+| OAuth providers | Unsupported | |
+| Email delivery | Unsupported | no mail transport, by design |
+| Anonymous sign-in | Unsupported | an anonymous caller needs no session |
 
 ## Type mapping
 
@@ -173,11 +186,32 @@ integer column rejects `1.5`, `true`, `"42"` and values above `i64::MAX`; a
 | Read cap | 1000 rows | unbounded | Bounded memory per request |
 | Error `code` values | ForgeDB's own | PostgreSQL SQLSTATE | Shape matches; values do not |
 | `Content-Range` on paged reads | absent | present | Planned with `Prefer: count=exact` |
+| Service role | separate opaque key | a `role` claim in a signed JWT | The signing key should not be the only thing between a user token and unrestricted access ([ADR-0012](DECISIONS.md)) |
+| Policy expressions | a closed grammar | arbitrary SQL | Arbitrary SQL would have to be spliced as text ([ADR-0013](DECISIONS.md)) |
+| A policy that cannot be parsed | denies the table | — | A typo must not widen access ([ADR-0014](DECISIONS.md)) |
+| Refresh tokens | rotate; replay revokes the family | GoTrue also rotates | Same direction; ForgeDB's revocation is family-wide ([ADR-0016](DECISIONS.md)) |
+| Password recovery | token returned to a service-role caller | emailed by GoTrue | ForgeDB has no mail transport and will not log a credential |
+| Signup for an existing address | 409 `user_already_exists` | 200 with an obfuscated user | Documented trade-off; see `SECURITY.md` |
+| Access-token expiry | checked with zero leeway | 60-second leeway is common | A configured lifetime should mean what it says |
 
-## Row-level security — all Planned
+## Row-level security
 
-Policy storage, `auth.uid()` resolution, per-operation policies, service-role
-separation and bypass prevention.
+| Capability | Status | Notes |
+|---|---|---|
+| Per-table enable | Supported | `_forgedb_rls`, written by a migration |
+| Per-command policies | Supported | `select`, `insert`, `update`, `delete`, `all` |
+| `USING` and `WITH CHECK` | Supported | check falls back to using, as in PostgreSQL |
+| Permissive policies combined with `OR` | Supported | |
+| `auth.uid()`, `auth.role()` | Supported | bound as parameters, never spliced |
+| Service-role bypass | Supported | separate key, not a claim — [ADR-0012](DECISIONS.md) |
+| Restrictive policies (`AS RESTRICTIVE`) | Unsupported | all policies are permissive |
+| `FORCE ROW LEVEL SECURITY` | Unsupported | no table-owner concept |
+| `TO <role>` clause | Unsupported | use `auth.role()` in the expression |
+| Arbitrary SQL in a policy | Unsupported | closed grammar — [ADR-0013](DECISIONS.md) |
+| `or` inside one policy | Unsupported | write one policy per alternative |
+| Subqueries, joins, arithmetic in a policy | Unsupported | |
+
+The full grammar and the reasoning are in `RLS_DESIGN.md`.
 
 ## Migration to PostgreSQL — all Planned
 

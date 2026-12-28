@@ -474,3 +474,237 @@ can be missing it. Tested by `query.rs::like_is_case_sensitive_and_ilike_is_not`
 Pattern translation also escapes a literal `%` or `_` in the caller's text and
 declares the escape character in the generated SQL, so searching for a percent
 sign does not become a wildcard search.
+
+---
+
+## ADR-0011 — Row-level security is enforced through the type system
+
+**Date:** 2026-12-29 · **Status:** Accepted
+
+### Context
+
+The usual way to add authorization to a data API is a middleware that computes a
+filter and a convention that handlers apply it. Conventions hold until someone
+adds a route in a hurry. An authorization bug of that shape is invisible: the
+endpoint works, the tests pass, and the only symptom is that it returns rows it
+should not.
+
+### Decision
+
+Every `forgedb_sql::build_*` function takes an `&Access` argument and returns a
+`Result`. There is no overload without it, no `Default` implementation, and no
+constructor that yields `Access::Unrestricted` implicitly — that value has to be
+written out, which makes it greppable in review.
+
+A handler that has not called `forgedb_rls::resolve` has nothing to pass, so it
+does not compile.
+
+### Alternatives considered
+
+- **Middleware that rewrites the query.** Rejected: the enforcement point and
+  the generation point are different places, and nothing ties them together.
+- **A wrapper type around `Database` that only RLS-aware code can construct.**
+  Closer, but it guards the connection rather than the statement, and a
+  correctly-constructed statement can still be missing its predicate.
+
+### Consequences
+
+Adding a route costs one extra line and one decision. The cost is paid once per
+route; the alternative is paid once per mistake, silently.
+
+---
+
+## ADR-0012 — The service role is a separate key, not a claim
+
+**Date:** 2026-12-29 · **Status:** Accepted
+
+### Context
+
+Supabase distinguishes the anon, authenticated and service roles by a `role`
+claim inside a JWT, all signed with the same key. That makes the signing key the
+only thing standing between a user token and unrestricted database access, and
+it makes every piece of claim-handling code security-critical: a mistake that
+lets `role` be influenced by request data is a full compromise.
+
+### Decision
+
+ForgeDB's service role is a separate opaque credential, read from
+`FORGEDB_SERVICE_ROLE_KEY` and compared in constant time. It is not a JWT, is
+not signed, and carries no claims. An access token's `role` claim is verified to
+be exactly `authenticated`; a token claiming anything else is refused, so
+knowledge of the signing key does not produce an elevated session.
+
+If `FORGEDB_SERVICE_ROLE_KEY` is unset, the service role is unavailable and
+every presented key is refused.
+
+### Alternatives considered
+
+- **Match Supabase exactly.** Rejected for the reason above. The compatibility
+  cost is small: clients send the key in the same `apikey` or `Authorization`
+  header either way, and ForgeDB accepts both.
+- **A second signing key for service tokens.** More machinery, same exposure,
+  and still asks the JWT layer to be the authorization boundary.
+
+### Consequences
+
+Recorded in `COMPATIBILITY.md` as a deliberate deviation. A deployment that
+forgets the variable has no bypass at all, rather than one anybody can use —
+the fail-closed direction. Tested by
+`rls.rs::the_service_role_bypasses_policy_and_an_ordinary_token_does_not` and
+`secrets.rs::a_token_claiming_a_role_it_was_not_issued_is_refused`.
+
+---
+
+## ADR-0013 — The policy language is a closed grammar, not SQL
+
+**Date:** 2026-12-29 · **Status:** Accepted
+
+### Context
+
+PostgreSQL policies are arbitrary SQL expressions. ForgeDB cannot accept that:
+the expression would have to be spliced into generated SQL as text, which is
+exactly the injection surface the rest of the system is built to avoid, and it
+would make the PostgreSQL migration claim unverifiable for anything but the
+simplest policies.
+
+### Decision
+
+A policy is a conjunction of simple comparisons over the row's own columns,
+`auth.uid()`, `auth.role()` and literals. No `or`, no nesting, no subqueries, no
+function calls beyond those two. Each accepted expression compiles to a
+structured `Predicate`, which the SQL generator renders with bound parameters.
+No part of a policy ever reaches a statement as text.
+
+Several permissive policies on one table combine with `OR`, as PostgreSQL does,
+which is how an alternative is expressed instead of `or` inside one policy.
+
+### Consequences
+
+Policies that PostgreSQL would accept may be refused here, which is the right
+direction: a refused policy is visible, and an approximated one is not. The
+grammar is documented in `RLS_DESIGN.md` and in the `forgedb_rls::parse` module.
+
+---
+
+## ADR-0014 — An unreadable or unparseable policy denies
+
+**Date:** 2026-12-29 · **Status:** Accepted
+
+### Context
+
+Policy data can be wrong in ways that have an obvious-looking "skip it" branch:
+a typo in an expression, a command name ForgeDB does not know, a policy table
+that cannot be read. Each skip turns a restriction into no restriction.
+
+### Decision
+
+Every such case denies. A malformed expression denies the whole table for that
+command and logs the reason. An unknown command name is an error from the policy
+loader rather than a row to ignore. A failure to read the policy tables refuses
+the request.
+
+Enabling RLS on a table with no policy for a command denies that command, which
+is PostgreSQL's behaviour too.
+
+### Consequences
+
+A typo locks a table rather than opening it, and the log says why. Tested by
+`policy.rs::a_malformed_policy_denies_rather_than_being_ignored`,
+`policy.rs::rls_enabled_with_no_policy_denies` and
+`rls.rs::a_broken_policy_closes_the_table_rather_than_opening_it`.
+
+---
+
+## ADR-0015 — `WITH CHECK` is evaluated on the stored row, inside the transaction
+
+**Date:** 2026-12-29 · **Status:** Accepted
+
+### Context
+
+A write has to be checked against the row it produces, not the row the caller
+sent. The two differ whenever a column has a default, and a check that only sees
+the request would be satisfied by omitting the field it guards.
+
+### Decision
+
+When a `WITH CHECK` predicate applies, the insert or update runs inside a
+transaction with a `RETURNING` clause — added whether or not the caller asked
+for the rows. Each returned row is evaluated in memory against the same
+predicate. A row that fails rolls the transaction back, and the caller gets the
+same 403 as any other refusal.
+
+A column the returned row does not carry evaluates to `false`: an unanswerable
+check fails closed. `like`/`ilike` are not evaluable in memory and likewise
+return `false`, which is why they are outside the policy grammar.
+
+### Consequences
+
+A write that a policy refuses was never visible to another reader. The cost is
+one transaction per checked write, which SQLite handles on the single writer
+connection ForgeDB already serialises through. Tested by
+`rls.rs::an_insert_cannot_write_a_row_the_caller_could_not_read` and
+`rls.rs::an_update_cannot_hand_a_row_to_another_account`.
+
+---
+
+## ADR-0016 — Refresh tokens rotate, and replay revokes the family
+
+**Date:** 2026-12-29 · **Status:** Accepted
+
+### Context
+
+A refresh token is a long-lived credential sitting in client storage. If one is
+copied, the copy works until it expires, and nothing in the server's view
+distinguishes the thief from the owner.
+
+### Decision
+
+A refresh token is 256 bits of opaque randomness; only its SHA-256 is stored.
+Each refresh revokes the presented token and issues a new one in the same
+*family*, atomically. Presenting a spent token revokes the whole family.
+
+A password reset revokes every session for the account.
+
+### Alternatives considered
+
+- **Long-lived, non-rotating refresh tokens.** Simpler, and gives theft an
+  unbounded window.
+- **Revoking only the presented token on replay.** Leaves the thief's rotated
+  token working, which is the wrong half.
+
+### Consequences
+
+A legitimate client that loses the response carrying its new token is signed
+out. That is the intended trade: the two cases are indistinguishable from the
+server, and signing out is the recoverable one. Tested by
+`auth.rs::refreshing_rotates_the_token_and_replay_revokes_the_family`.
+
+---
+
+## ADR-0017 — ForgeDB's own tables are migrated through a second ledger
+
+**Date:** 2026-12-29 · **Status:** Accepted
+
+### Context
+
+Auth and policy tables have to exist before the server serves a request. Putting
+them in the operator's `migrations/` directory would mean shipping files a
+project must copy and must not edit, and their version numbers would collide
+with the project's own.
+
+### Decision
+
+`Database::migrate_internal` applies a separate list recorded in
+`_forgedb_internal_migrations`. ForgeDB's tables are versioned, checksummed and
+drift-checked exactly like a project's, but in their own namespace. They run at
+startup, before the listener binds.
+
+Every internal table is named `_forgedb_*`, which the schema reader already
+filters out of the user-visible schema — so the data API cannot see them, let
+alone select from them.
+
+### Consequences
+
+An upgrade that changes an internal table is caught by the same drift check as
+any other migration. Tested by
+`auth.rs::the_auth_tables_are_not_reachable_through_the_data_api`.

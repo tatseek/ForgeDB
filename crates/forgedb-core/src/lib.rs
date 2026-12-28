@@ -7,4 +7,5 @@ pub mod config;
 pub mod error;
 pub mod telemetry;
 
+pub use config::{AuthConfig, Config, DatabaseConfig, LogConfig, ServerConfig};
 pub use error::{Error, Result};

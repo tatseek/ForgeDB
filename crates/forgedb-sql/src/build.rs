@@ -4,9 +4,15 @@
 //! are written only after being resolved against the schema, and are quoted with
 //! embedded quotes doubled. Those two rules together are what make the generated
 //! SQL safe; nothing here concatenates caller text into a statement.
+//!
+//! Every function here also takes an [`Access`] decision. That is deliberate: a
+//! route that has not decided what the caller may touch cannot produce a
+//! statement at all, so row-level security cannot be forgotten by adding a new
+//! handler.
 
 use forgedb_db::{Table, Value};
 
+use crate::access::{Access, Predicate};
 use crate::ast::{Direction, Filter, IsOperand, Nulls, Operator, Query, Selection};
 use crate::error::{QueryError, Result};
 
@@ -36,8 +42,31 @@ impl Binder {
     }
 }
 
+/// Turns an access decision into a predicate, or refuses outright.
+///
+/// A denied decision, and a policy that simplifies to [`Predicate::Never`],
+/// both stop here: no statement is produced for a request that cannot match a
+/// single row.
+fn policy_predicate(access: &Access) -> Result<Option<Predicate>> {
+    match access {
+        Access::Unrestricted => Ok(None),
+        Access::Denied => Err(QueryError::AccessDenied),
+        Access::Restricted(predicate) => match predicate.clone().simplify() {
+            Predicate::Never => Err(QueryError::AccessDenied),
+            Predicate::Always => Ok(None),
+            narrowed => Ok(Some(narrowed)),
+        },
+    }
+}
+
 /// Builds `SELECT ... FROM table [WHERE ...] [ORDER BY ...] LIMIT ? OFFSET ?`.
-pub fn build_select(table: &Table, query: &Query, default_limit: usize) -> Statement {
+pub fn build_select(
+    table: &Table,
+    query: &Query,
+    default_limit: usize,
+    access: &Access,
+) -> Result<Statement> {
+    let policy = policy_predicate(access)?;
     let mut binder = Binder::default();
     let mut sql = format!(
         "SELECT {} FROM {}",
@@ -45,8 +74,8 @@ pub fn build_select(table: &Table, query: &Query, default_limit: usize) -> State
         table.quoted_name()
     );
 
-    append_where(&mut sql, table, &query.filters, &mut binder);
-    append_order(&mut sql, table, query);
+    append_where(&mut sql, &query.filters, policy.as_ref(), &mut binder);
+    append_order(&mut sql, query);
 
     // Always bounded: without an explicit limit the default applies, so no
     // request can ask for an unbounded result set.
@@ -56,21 +85,31 @@ pub fn build_select(table: &Table, query: &Query, default_limit: usize) -> State
         sql.push_str(&format!(" OFFSET {offset}"));
     }
 
-    Statement {
+    Ok(Statement {
         sql,
         params: binder.params,
-    }
+    })
 }
 
 /// Builds `INSERT INTO table (cols) VALUES (?1, ...) [RETURNING ...]`.
 ///
 /// `columns` must already have been resolved against the schema.
+///
+/// An insert has no existing rows to filter, so a restricting policy applies to
+/// the *resulting* row as a `WITH CHECK`. That check cannot happen here — the
+/// row does not exist until the statement runs — so the caller runs the insert
+/// inside a transaction and tests the returned row against the same `Access`.
 pub fn build_insert(
     table: &Table,
     columns: &[String],
     values: Vec<Value>,
     returning: Option<&Selection>,
-) -> Statement {
+    access: &Access,
+) -> Result<Statement> {
+    if matches!(access, Access::Denied) {
+        return Err(QueryError::AccessDenied);
+    }
+
     let mut binder = Binder::default();
     let placeholders: Vec<String> = values.into_iter().map(|value| binder.bind(value)).collect();
     let names: Vec<String> = columns.iter().map(|name| quote(name)).collect();
@@ -82,25 +121,27 @@ pub fn build_insert(
         placeholders.join(", "),
     );
     append_returning(&mut sql, table, returning);
-    Statement {
+    Ok(Statement {
         sql,
         params: binder.params,
-    }
+    })
 }
 
 /// Builds `UPDATE table SET ... WHERE ...`.
 ///
 /// Refuses an unfiltered update: applying a `PATCH` to every row because a
-/// client dropped a parameter is not a recoverable mistake. See ADR-0008.
+/// client dropped a parameter is not a recoverable mistake. See ADR-0009.
 pub fn build_update(
     table: &Table,
     assignments: &[(String, Value)],
     query: &Query,
     returning: Option<&Selection>,
+    access: &Access,
 ) -> Result<Statement> {
     if !query.is_filtered() {
         return Err(QueryError::UnfilteredMutation { verb: "UPDATE" });
     }
+    let policy = policy_predicate(access)?;
 
     let mut binder = Binder::default();
     let sets: Vec<String> = assignments
@@ -109,7 +150,7 @@ pub fn build_update(
         .collect();
 
     let mut sql = format!("UPDATE {} SET {}", table.quoted_name(), sets.join(", "));
-    append_where(&mut sql, table, &query.filters, &mut binder);
+    append_where(&mut sql, &query.filters, policy.as_ref(), &mut binder);
     append_returning(&mut sql, table, returning);
 
     Ok(Statement {
@@ -125,14 +166,16 @@ pub fn build_delete(
     table: &Table,
     query: &Query,
     returning: Option<&Selection>,
+    access: &Access,
 ) -> Result<Statement> {
     if !query.is_filtered() {
         return Err(QueryError::UnfilteredMutation { verb: "DELETE" });
     }
+    let policy = policy_predicate(access)?;
 
     let mut binder = Binder::default();
     let mut sql = format!("DELETE FROM {}", table.quoted_name());
-    append_where(&mut sql, table, &query.filters, &mut binder);
+    append_where(&mut sql, &query.filters, policy.as_ref(), &mut binder);
     append_returning(&mut sql, table, returning);
 
     Ok(Statement {
@@ -169,16 +212,46 @@ fn projection(table: &Table, selection: &Selection) -> String {
     }
 }
 
-fn append_where(sql: &mut String, _table: &Table, filters: &[Filter], binder: &mut Binder) {
-    if filters.is_empty() {
-        return;
-    }
-    let clauses: Vec<String> = filters
+/// Appends the WHERE clause: the caller's filters and the policy predicate,
+/// combined with AND.
+///
+/// The policy is parenthesised when compound, so a policy containing OR cannot
+/// widen the caller's filters.
+fn append_where(
+    sql: &mut String,
+    filters: &[Filter],
+    policy: Option<&Predicate>,
+    binder: &mut Binder,
+) {
+    let mut clauses: Vec<String> = filters
         .iter()
         .map(|filter| clause(filter, binder))
         .collect();
+    if let Some(predicate) = policy {
+        clauses.push(render(predicate, binder));
+    }
+    if clauses.is_empty() {
+        return;
+    }
     sql.push_str(" WHERE ");
     sql.push_str(&clauses.join(" AND "));
+}
+
+/// Renders a policy predicate, parenthesising compound forms.
+fn render(predicate: &Predicate, binder: &mut Binder) -> String {
+    match predicate {
+        Predicate::Always => "1 = 1".to_owned(),
+        Predicate::Never => "1 = 0".to_owned(),
+        Predicate::Filter(filter) => clause(filter, binder),
+        Predicate::All(parts) => {
+            let rendered: Vec<String> = parts.iter().map(|part| render(part, binder)).collect();
+            format!("({})", rendered.join(" AND "))
+        }
+        Predicate::Any(parts) => {
+            let rendered: Vec<String> = parts.iter().map(|part| render(part, binder)).collect();
+            format!("({})", rendered.join(" OR "))
+        }
+    }
 }
 
 fn clause(filter: &Filter, binder: &mut Binder) -> String {
@@ -196,9 +269,8 @@ fn clause(filter: &Filter, binder: &mut Binder) -> String {
             "{column} LIKE {} ESCAPE '{LIKE_ESCAPE}'",
             binder.bind(Value::Text(pattern.clone()))
         ),
-        // SQLite's LIKE is already case-insensitive for ASCII, but saying so
-        // explicitly keeps `like` and `ilike` from being accidentally identical
-        // if that default ever changes.
+        // `case_sensitive_like` is on, so UPPER on both sides is what makes
+        // `ilike` case-insensitive.
         Operator::ILike(pattern) => format!(
             "UPPER({column}) LIKE UPPER({}) ESCAPE '{LIKE_ESCAPE}'",
             binder.bind(Value::Text(pattern.clone()))
@@ -219,7 +291,7 @@ fn clause(filter: &Filter, binder: &mut Binder) -> String {
     }
 }
 
-fn append_order(sql: &mut String, _table: &Table, query: &Query) {
+fn append_order(sql: &mut String, query: &Query) {
     if query.order.is_empty() {
         return;
     }

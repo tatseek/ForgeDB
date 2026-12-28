@@ -6,7 +6,7 @@
 
 use std::net::{IpAddr, SocketAddr};
 
-use forgedb_core::config::{DatabaseConfig, ServerConfig};
+use forgedb_core::config::{AuthConfig, DatabaseConfig, ServerConfig};
 use forgedb_db::{Database, Migration};
 use forgedb_rest::{AppState, Server};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -15,6 +15,9 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 pub struct TestServer {
     pub addr: SocketAddr,
     pub db: Database,
+    /// The service-role key this server accepts, for tests that need to bypass
+    /// policy the way an operator's own tooling would.
+    pub service_key: String,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
     _dir: tempfile::TempDir,
 }
@@ -32,6 +35,24 @@ impl TestServer {
 
     /// Starts a server with a specific server configuration.
     pub async fn start_with(server_config: ServerConfig) -> Self {
+        Self::start_full(server_config, AuthConfig::default()).await
+    }
+
+    /// Starts a server with a specific authentication configuration.
+    pub async fn start_auth(auth_config: AuthConfig) -> Self {
+        Self::start_full(
+            ServerConfig {
+                host: IpAddr::from([127, 0, 0, 1]),
+                port: 0,
+                ..Default::default()
+            },
+            auth_config,
+        )
+        .await
+    }
+
+    /// Starts a server with both configurations given.
+    pub async fn start_full(server_config: ServerConfig, auth_config: AuthConfig) -> Self {
         let dir = tempfile::tempdir().expect("temp dir");
         let db_config = DatabaseConfig {
             path: dir.path().join("test.db"),
@@ -39,7 +60,31 @@ impl TestServer {
         };
         let db = Database::open(&db_config).await.expect("open database");
 
-        let server = Server::bind(&server_config, AppState::new(db.clone()))
+        // Fixed, test-local secrets, passed through the same lookup closure the
+        // binary uses. Nothing here touches the process environment, so tests
+        // stay independent when run in parallel.
+        //
+        // The signing key is distinct per server, so a token minted by one test
+        // server is genuinely meaningless to another.
+        static SERVER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let ordinal = SERVER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let service_key = "test-service-role-key-0123456789abcdef".to_owned();
+        let jwt_secret = format!("test-jwt-secret-long-enough-for-hs256-{ordinal:016x}");
+        let lookup = {
+            let service_key = service_key.clone();
+            let jwt_secret = jwt_secret.clone();
+            move |key: &str| match key {
+                forgedb_auth::SERVICE_ROLE_ENV => Some(service_key.clone()),
+                forgedb_auth::JWT_SECRET_ENV => Some(jwt_secret.clone()),
+                _ => None,
+            }
+        };
+        let auth = forgedb_rest::prepare(&db, &auth_config, &lookup)
+            .await
+            .expect("prepare auth");
+
+        let state = AppState::new(db.clone(), auth, auth_config.rate_limit_per_minute);
+        let server = Server::bind(&server_config, state)
             .await
             .expect("bind ephemeral port");
         let addr = server.local_addr().expect("read bound address");
@@ -56,6 +101,7 @@ impl TestServer {
         Self {
             addr,
             db,
+            service_key,
             stop: Some(stop),
             _dir: dir,
         }
@@ -177,5 +223,41 @@ impl Drop for TestServer {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }
+    }
+}
+
+impl TestServer {
+    /// The `Authorization` header value for the service role.
+    pub fn service_header(&self) -> String {
+        format!("Bearer {}", self.service_key)
+    }
+
+    /// Creates an account and returns its access token, refresh token and id.
+    pub async fn sign_up(&self, email: &str, password: &str) -> (String, String, String) {
+        let (status, body) = self
+            .post_json(
+                "/auth/v1/signup",
+                serde_json::json!({ "email": email, "password": password }),
+            )
+            .await;
+        assert_eq!(status, 200, "signup failed: {body}");
+        let value = json(&body);
+        (
+            value["access_token"]
+                .as_str()
+                .expect("access token")
+                .to_owned(),
+            value["refresh_token"]
+                .as_str()
+                .expect("refresh token")
+                .to_owned(),
+            value["user"]["id"].as_str().expect("user id").to_owned(),
+        )
+    }
+
+    /// Applies a migration using ForgeDB's own policy helpers.
+    pub async fn enable_rls(&self, table: &str, version: i64, policies: &str) {
+        let sql = format!("{}\n{policies}", forgedb_rls::enable_rls_sql(table));
+        self.migrate(version, "policies", &sql).await;
     }
 }

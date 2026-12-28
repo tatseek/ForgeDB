@@ -34,6 +34,17 @@ pub enum DbError {
         message: String,
     },
 
+    /// A transaction asked to be rolled back.
+    ///
+    /// Not a database failure: the work ran, the caller looked at the result,
+    /// and decided it must not stand. Row-level security's `WITH CHECK` uses
+    /// this to undo a write whose resulting row a policy refuses.
+    #[error("the transaction was rolled back: {reason}")]
+    Aborted {
+        /// Why the caller rolled it back.
+        reason: String,
+    },
+
     /// The database stayed locked for longer than the configured busy timeout.
     #[error("database is locked; another process held the write lock")]
     Busy,

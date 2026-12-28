@@ -29,8 +29,8 @@ above. Cycles are prohibited.
 |---|---|---|
 | `forgedb-cli` | Argument parsing, process lifecycle, command orchestration | exists |
 | `forgedb-rest` | Routes, request parsing, response and error formatting | exists |
-| `forgedb-auth` | Signup, login, password hashing, tokens, sessions | planned |
-| `forgedb-rls` | Policy representation, evaluation, enforcement | planned |
+| `forgedb-auth` | Signup, login, password hashing, tokens, sessions | exists |
+| `forgedb-rls` | Policy representation, evaluation, enforcement | exists |
 | `forgedb-migrate` | Schema/data export, PostgreSQL translation, validation | planned |
 | `forgedb-sql` | Query grammar, type mapping, SQL generation | exists |
 | `forgedb-db` | Database abstraction, connection lifecycle, SQLite adapter | exists |
@@ -47,6 +47,12 @@ Rules that hold regardless of milestone:
   takes a list of key/value pairs, so the whole grammar is tested without a
   server (`crates/forgedb-sql/tests/grammar.rs`).
 - `forgedb-rest` depends on service interfaces, never on `rusqlite` directly.
+- `forgedb-rls` depends on `forgedb-sql` and not the other way round:
+  `forgedb-sql` owns the `Access` type that policy decisions take, and knows
+  nothing about identities, policies or HTTP.
+- `forgedb-auth` and `forgedb-rls` do not depend on each other. The REST layer
+  turns a verified token into an `Identity` and hands it to `forgedb-rls`, so
+  neither crate has to know how the other works.
 - `forgedb-cli` contains no business logic. A command handler wires arguments to
   a service call and reports the outcome.
 
@@ -62,20 +68,23 @@ TCP accept
   -> route match
   -> handler
        -> schema lookup          (identifier validation)
+       -> identity::resolve      (verified token -> Identity, or 401)
+       -> PolicyStore::load      (policies as of this request)
+       -> forgedb_rls::resolve   (Identity + policies -> Access)
        -> parse_query            (forgedb-sql: grammar + type checking)
-       -> build_*                (forgedb-sql: SQL with bound values)
-       -> Database (spawn_blocking)
+       -> build_*(.., &Access)   (forgedb-sql: SQL with bound values)
+       -> Database (spawn_blocking), in a transaction when WITH CHECK applies
        -> render                 (logical types -> JSON)
 ```
 
-**Planned** insertions, in order: token verification after the trace layer;
-policy enforcement between the parsed query and the database adapter — the
-`Query` value is the natural place to attach policy predicates, which is part of
-why parsing and generation are separate steps.
+Authorization is not a layer. A layer can be forgotten by a new route; an
+argument cannot. `build_*` requires an `&Access`, so a handler that skipped
+`forgedb_rls::resolve` would have nothing to pass and would not compile
+([ADR-0011](DECISIONS.md)).
 
 Every route is registered inside `forgedb_rest::server::router`. That is a single
-function on purpose: when authentication and policy enforcement become layers,
-there must be no second place where a route can be added that skips them.
+function on purpose: there must be no second place where a route can be added
+that skips the cross-cutting layers.
 
 ## Database adapter boundary
 
@@ -168,9 +177,19 @@ Implemented today:
 - Driver messages are never returned to clients.
 - Reads are capped, so one request cannot exhaust memory.
 
-Planned, and not to be described as working until tested: **authentication,
-RLS** and rate limiting. Until they exist, any caller that can reach the port can
-read and write every user table.
+- Authorization is required to build a statement at all, so it cannot be omitted
+  from a route by accident ([ADR-0011](DECISIONS.md)).
+- Policy decisions fail closed at every branch: no policy, an unparseable
+  policy, an unreadable policy table, an unanswerable `WITH CHECK`
+  ([ADR-0014](DECISIONS.md)).
+- The service role is a separate opaque key rather than a claim, so the signing
+  key is not the boundary ([ADR-0012](DECISIONS.md)).
+- A credential that is present and wrong is a 401, never a silent downgrade to
+  anonymous.
+- Auth routes are rate-limited per client address.
+
+Still absent: TLS, an audit log, and rate limiting on the data API. ForgeDB
+binds loopback by default and has not been audited.
 
 ## Trade-offs
 

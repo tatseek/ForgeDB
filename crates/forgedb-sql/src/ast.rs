@@ -67,6 +67,68 @@ pub enum IsOperand {
     False,
 }
 
+impl Operator {
+    /// Evaluates the comparison against a value already in hand.
+    ///
+    /// Used for `WITH CHECK`, where the row exists and no SQL is involved.
+    /// SQL's three-valued logic is preserved: a comparison with NULL is not
+    /// true, so a NULL column never satisfies an equality check.
+    pub fn matches(&self, value: &Value) -> bool {
+        use std::cmp::Ordering;
+
+        let compare = |operand: &Value| -> Option<Ordering> {
+            if value.is_null() || operand.is_null() {
+                return None;
+            }
+            match (value, operand) {
+                (Value::Integer(a), Value::Integer(b)) => a.partial_cmp(b),
+                (Value::Real(a), Value::Real(b)) => a.partial_cmp(b),
+                #[allow(
+                    clippy::cast_precision_loss,
+                    reason = "mixed-type comparison, as SQLite does"
+                )]
+                (Value::Integer(a), Value::Real(b)) => (*a as f64).partial_cmp(b),
+                #[allow(
+                    clippy::cast_precision_loss,
+                    reason = "mixed-type comparison, as SQLite does"
+                )]
+                (Value::Real(a), Value::Integer(b)) => a.partial_cmp(&(*b as f64)),
+                (Value::Text(a), Value::Text(b)) => a.partial_cmp(b),
+                (Value::Blob(a), Value::Blob(b)) => a.partial_cmp(b),
+                // Different storage classes never compare equal.
+                _ => None,
+            }
+        };
+
+        match self {
+            Operator::Eq(operand) => compare(operand) == Some(Ordering::Equal),
+            Operator::Neq(operand) => {
+                matches!(compare(operand), Some(Ordering::Less | Ordering::Greater))
+            }
+            Operator::Gt(operand) => compare(operand) == Some(Ordering::Greater),
+            Operator::Gte(operand) => {
+                matches!(compare(operand), Some(Ordering::Greater | Ordering::Equal))
+            }
+            Operator::Lt(operand) => compare(operand) == Some(Ordering::Less),
+            Operator::Lte(operand) => {
+                matches!(compare(operand), Some(Ordering::Less | Ordering::Equal))
+            }
+            Operator::In(operands) => operands
+                .iter()
+                .any(|operand| compare(operand) == Some(Ordering::Equal)),
+            Operator::Is(operand) => match operand {
+                IsOperand::Null => value.is_null(),
+                IsOperand::NotNull => !value.is_null(),
+                IsOperand::True => value.as_integer().is_some_and(|n| n != 0),
+                IsOperand::False => value.as_integer().is_some_and(|n| n == 0),
+            },
+            // Pattern matching is not evaluated in memory; a policy that uses it
+            // cannot be checked without the engine, so it fails closed.
+            Operator::Like(_) | Operator::ILike(_) => false,
+        }
+    }
+}
+
 /// Sort direction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {

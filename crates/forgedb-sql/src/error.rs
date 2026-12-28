@@ -88,6 +88,14 @@ pub enum QueryError {
         declared: String,
     },
 
+    /// No row may be touched by this request.
+    ///
+    /// Raised when row-level security denies the request outright, or when the
+    /// policy cannot match any row. The message is deliberately uniform: it must
+    /// not reveal whether a matching row exists.
+    #[error("no permission for this operation on this table")]
+    AccessDenied,
+
     /// A mutation arrived with no filter.
     ///
     /// Deliberately refused rather than applied to every row; see

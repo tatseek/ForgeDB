@@ -48,7 +48,7 @@ parameterised SQL; compatibility matrix populated with passing tests;
 `API_SPEC.md` grammar and error format specified; type mapping verified against
 a real PostgreSQL instance with checked-in fixtures.
 
-### Chunk D — Authentication and RLS
+### Chunk D — Authentication and RLS ✅ complete
 
 Spec phases 4 and 6. User and session schema, Argon2id, access and refresh
 tokens with rotation and revocation, logout, protected-route middleware; policy
@@ -59,8 +59,13 @@ Merged because RLS is meaningless without a verified identity and auth without
 RLS has no consumer. Code review and dedicated negative tests are mandatory
 before this chunk is marked done.
 
-*Exit criteria:* complete password-based session lifecycle; policy subset that
-fails closed and cannot be bypassed through any supported route.
+*Exit criteria, all met:* complete password-based session lifecycle — signup,
+sign-in, refresh with rotation, logout, recovery and reset; a policy subset that
+fails closed at every branch and cannot be bypassed through any supported route,
+because `&Access` is required to build a statement at all. 179 tests, including
+dedicated negative suites for forged and expired tokens, refresh replay, policy
+bypass attempts and malformed policies. Documented in `AUTH_DESIGN.md`,
+`RLS_DESIGN.md` and ADRs 0011–0017.
 
 ### Chunk E — PostgreSQL migration
 

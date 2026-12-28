@@ -12,9 +12,16 @@
 //! quoted. A name absent from the schema never reaches SQL. Values are always
 //! bound, never formatted.
 //!
-//! There is no authentication and no row-level security yet: every caller may
-//! read and write every table. ForgeDB binds loopback by default for this
-//! reason.
+//! Every handler resolves the caller's identity and then an
+//! [`Access`](forgedb_sql::Access) decision before it builds a statement. The
+//! `build_*` functions take that decision as an argument, so a handler that
+//! skipped the step would not compile.
+//!
+//! Policies are read from the database on each request, alongside the schema
+//! read that was already there. That costs two small indexed queries and buys
+//! the property that enabling a policy takes effect immediately rather than at
+//! the next restart. Caching it is future work, and would need an invalidation
+//! story that cannot fail open.
 
 use std::collections::BTreeMap;
 
@@ -22,14 +29,16 @@ use axum::extract::{Path, RawQuery, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, http};
-use forgedb_db::{Rows, Table, Value};
+use forgedb_db::{DbError, Rows, Table, Value};
+use forgedb_rls::{Command, Identity, PolicyStore};
 use forgedb_sql::{
-    LogicalType, Returning, Selection, Statement, build_delete, build_insert, build_select,
+    Access, LogicalType, Returning, Selection, Statement, build_delete, build_insert, build_select,
     build_update, parse_query,
 };
 use serde_json::{Map, Value as JsonValue};
 
 use crate::error::ApiError;
+use crate::identity;
 use crate::prefer;
 use crate::state::AppState;
 
@@ -45,17 +54,21 @@ pub async fn select(
     State(state): State<AppState>,
     Path(table): Path<String>,
     RawQuery(raw_query): RawQuery,
+    headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let schema = state.db().schema().await?;
     let table = schema
         .table(&table)
         .ok_or_else(|| ApiError::undefined_table(&table))?;
 
+    let Authorized { access, .. } =
+        authorize(&state, table.name(), Command::Select, &headers).await?;
+
     let params = query_pairs(raw_query.as_deref())?;
     let query = parse_query(table, &params, MAX_LIMIT)?;
     let types = logical_types(table, &query.selection)?;
 
-    let Statement { sql, params } = build_select(table, &query, MAX_LIMIT);
+    let Statement { sql, params } = build_select(table, &query, MAX_LIMIT, &access)?;
     let rows = state.db().query(sql, params).await?;
 
     Ok(Json(render(&rows, &types)).into_response())
@@ -84,19 +97,25 @@ pub async fn insert(
         .table(&table)
         .ok_or_else(|| ApiError::undefined_table(&table))?;
 
+    let Authorized { access, check, .. } =
+        authorize(&state, table.name(), Command::Insert, &headers).await?;
+
     let (columns, values) = bind_fields(table, object)?;
     let wants_rows = prefer::returning(&headers) == Returning::Representation;
     let selection = Selection::All;
 
-    let Statement { sql, params } =
-        build_insert(table, &columns, values, wants_rows.then_some(&selection));
+    // A `WITH CHECK` policy needs the row the database actually stored,
+    // defaults included, so the statement returns it even when the caller did
+    // not ask for it.
+    let returning = (wants_rows || check_predicate(&check).is_some()).then_some(&selection);
+    let Statement { sql, params } = build_insert(table, &columns, values, returning, &access)?;
+
+    let rows = run_checked(&state, sql, params, &check).await?;
 
     if wants_rows {
         let types = logical_types(table, &selection)?;
-        let rows = state.db().execute_returning(sql, params).await?;
         Ok((StatusCode::CREATED, Json(render(&rows, &types))).into_response())
     } else {
-        state.db().execute(sql, params).await?;
         Ok(StatusCode::CREATED.into_response())
     }
 }
@@ -124,6 +143,9 @@ pub async fn update(
         .table(&table)
         .ok_or_else(|| ApiError::undefined_table(&table))?;
 
+    let Authorized { access, check, .. } =
+        authorize(&state, table.name(), Command::Update, &headers).await?;
+
     let params = query_pairs(raw_query.as_deref())?;
     let query = parse_query(table, &params, MAX_LIMIT)?;
 
@@ -132,14 +154,11 @@ pub async fn update(
 
     let wants_rows = prefer::returning(&headers) == Returning::Representation;
     let selection = Selection::All;
-    let Statement { sql, params } = build_update(
-        table,
-        &assignments,
-        &query,
-        wants_rows.then_some(&selection),
-    )?;
+    let returning = (wants_rows || check_predicate(&check).is_some()).then_some(&selection);
+    let Statement { sql, params } = build_update(table, &assignments, &query, returning, &access)?;
 
-    mutate(&state, table, sql, params, wants_rows, &selection).await
+    let rows = run_checked(&state, sql, params, &check).await?;
+    render_mutation(table, &rows, wants_rows, &selection, StatusCode::NO_CONTENT)
 }
 
 /// Handles `DELETE /rest/v1/{table}`.
@@ -154,35 +173,121 @@ pub async fn delete(
         .table(&table)
         .ok_or_else(|| ApiError::undefined_table(&table))?;
 
+    let Authorized { access, .. } =
+        authorize(&state, table.name(), Command::Delete, &headers).await?;
+
     let params = query_pairs(raw_query.as_deref())?;
     let query = parse_query(table, &params, MAX_LIMIT)?;
 
     let wants_rows = prefer::returning(&headers) == Returning::Representation;
     let selection = Selection::All;
-    let Statement { sql, params } = build_delete(table, &query, wants_rows.then_some(&selection))?;
+    let Statement { sql, params } =
+        build_delete(table, &query, wants_rows.then_some(&selection), &access)?;
 
-    mutate(&state, table, sql, params, wants_rows, &selection).await
+    // A delete removes rows rather than producing them, so there is nothing
+    // for a `WITH CHECK` to inspect; the `USING` predicate already limited
+    // which rows the statement could reach.
+    let rows = state.db().execute_returning(sql, params).await?;
+    render_mutation(table, &rows, wants_rows, &selection, StatusCode::NO_CONTENT)
 }
 
-/// Runs an UPDATE or DELETE and renders the agreed response.
-async fn mutate(
+/// What a caller may do with one table, for one statement kind.
+struct Authorized {
+    /// The verified caller. Kept for logging and future auditing.
+    #[allow(dead_code, reason = "retained for the audit log planned in Chunk F")]
+    identity: Identity,
+    /// Which existing rows the statement may reach.
+    access: Access,
+    /// Which resulting rows the statement may leave behind.
+    check: Access,
+}
+
+/// Resolves the caller and the policy decision for one request.
+///
+/// Both halves come from `forgedb-rls`, which is the only place that turns
+/// policies into decisions. This function does not interpret policies; it
+/// carries the answer.
+async fn authorize(
     state: &AppState,
-    table: &Table,
+    table: &str,
+    command: Command,
+    headers: &HeaderMap,
+) -> Result<Authorized, ApiError> {
+    let identity = identity::resolve(state.auth(), headers)?;
+    let policies = PolicyStore::load(state.db()).await.map_err(|error| {
+        tracing::error!(%error, "policies could not be read; refusing the request");
+        ApiError::access_denied()
+    })?;
+
+    let access = forgedb_rls::resolve(&policies, table, command, &identity);
+    let check = forgedb_rls::resolve_check(&policies, table, command, &identity);
+    Ok(Authorized {
+        identity,
+        access,
+        check,
+    })
+}
+
+/// The predicate a `WITH CHECK` must satisfy, if there is one.
+fn check_predicate(check: &Access) -> Option<&forgedb_sql::Predicate> {
+    match check {
+        Access::Restricted(predicate) => Some(predicate),
+        Access::Unrestricted | Access::Denied => None,
+    }
+}
+
+/// Runs a writing statement, rolling it back if policy refuses the result.
+///
+/// The check runs against the row the database produced, after defaults and
+/// triggers, inside the same transaction as the write. A row that fails it was
+/// never visible to any other reader.
+async fn run_checked(
+    state: &AppState,
     sql: String,
     params: Vec<Value>,
+    check: &Access,
+) -> Result<Rows, ApiError> {
+    if matches!(check, Access::Denied) {
+        return Err(ApiError::access_denied());
+    }
+
+    let Some(predicate) = check_predicate(check) else {
+        return Ok(state.db().execute_returning(sql, params).await?);
+    };
+
+    let predicate = predicate.clone();
+    let rows = state
+        .db()
+        .transaction(move |transaction| {
+            let rows = transaction.query(&sql, &params)?;
+            for row in rows.iter() {
+                if !predicate.matches(&row) {
+                    return Err(DbError::Aborted {
+                        reason: "a policy refused the resulting row".to_owned(),
+                    });
+                }
+            }
+            Ok(rows)
+        })
+        .await?;
+    Ok(rows)
+}
+
+/// Renders the response for an UPDATE or DELETE.
+fn render_mutation(
+    table: &Table,
+    rows: &Rows,
     wants_rows: bool,
     selection: &Selection,
+    empty_status: StatusCode,
 ) -> Result<Response, ApiError> {
     if wants_rows {
         let types = logical_types(table, selection)?;
-        let rows = state.db().execute_returning(sql, params).await?;
-        Ok((StatusCode::OK, Json(render(&rows, &types))).into_response())
-    } else {
-        state.db().execute(sql, params).await?;
-        // 204 regardless of how many rows matched, matching PostgREST: a
-        // mutation that matched nothing is not an error.
-        Ok(StatusCode::NO_CONTENT.into_response())
+        return Ok((StatusCode::OK, Json(render(rows, &types))).into_response());
     }
+    // 204 regardless of how many rows matched, matching PostgREST: a mutation
+    // that matched nothing is not an error.
+    Ok(empty_status.into_response())
 }
 
 /// Parses a raw query string into ordered key/value pairs.

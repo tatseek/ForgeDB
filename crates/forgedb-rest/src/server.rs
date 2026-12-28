@@ -4,12 +4,13 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use axum::Router;
-use axum::routing::get;
+use axum::routing::{get, post};
 use forgedb_core::config::ServerConfig;
 use tokio::net::TcpListener;
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::trace::TraceLayer;
 
+use crate::auth;
 use crate::data;
 use crate::health::health;
 use crate::state::AppState;
@@ -43,6 +44,12 @@ pub enum ServeError {
 pub fn router(config: &ServerConfig, state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
+        .route("/auth/v1/signup", post(auth::signup))
+        .route("/auth/v1/token", post(auth::token))
+        .route("/auth/v1/logout", post(auth::logout))
+        .route("/auth/v1/user", get(auth::user))
+        .route("/auth/v1/recover", post(auth::recover))
+        .route("/auth/v1/reset", post(auth::reset))
         .route(
             "/rest/v1/{table}",
             get(data::select)
@@ -104,7 +111,14 @@ impl Server {
         let mut serve_rx = rx;
         let grace = self.shutdown_grace;
 
-        let serve = axum::serve(self.listener, self.router).with_graceful_shutdown(async move {
+        // `into_make_service_with_connect_info` is what gives the auth routes
+        // the client address they rate-limit on. Without it they would share
+        // one bucket, and one client could lock everyone else out.
+        let service = self
+            .router
+            .into_make_service_with_connect_info::<SocketAddr>();
+
+        let serve = axum::serve(self.listener, service).with_graceful_shutdown(async move {
             let _ = serve_rx.wait_for(|fired| *fired).await;
             tracing::info!("shutdown signal received; draining in-flight requests");
         });

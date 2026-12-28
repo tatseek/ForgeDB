@@ -28,8 +28,12 @@ CI runs all three on Linux and Windows, plus a release build.
 | Integration | `forgedb-rest/tests/health.rs` | 5 | Health, path non-disclosure, routing, body limit, shutdown |
 | Integration | `forgedb-rest/tests/data.rs` | 17 | Write-then-read, error shapes, internal-table lockout, injection, type round-trips |
 | Integration | `forgedb-rest/tests/query.rs` | 17 | Filters, ordering, pagination, PATCH/DELETE, `Prefer`, grammar errors |
+| Security | `forgedb-auth/tests/secrets.rs` | 17 | Hashing and salting, corrupt hashes, password and email policy, identifier uniqueness, token round-trip, `alg: none`, expiry, forged role claim, foreign issuer, key handling, `Debug` redaction |
+| Security | `forgedb-rls/tests/policy.rs` | 18 | Every fail-closed branch, permissive combination, `auth.*` resolution, `USING` vs `WITH CHECK`, grammar refusals, quote handling |
+| Security | `forgedb-rest/tests/auth.rs` | 16 | Signup, sign-in, enumeration parity, refresh rotation and replay, logout, recovery, reset, rate limiting, internal-table lockout, forged and tampered tokens |
+| Security | `forgedb-rest/tests/rls.rs` | 14 | Per-caller visibility, cross-account read/update/delete attempts, `WITH CHECK` rollback, service-role bypass and near-miss keys, locked tables, broken policies |
 
-Total: 114 passing, 0 ignored.
+Total: 179 passing, 0 ignored.
 
 ## Compatibility testing
 
@@ -87,9 +91,19 @@ known differences. Cases needing PostgreSQL run against a disposable container.
 If the dependency is unavailable the test **skips with an explicit reason** — it
 never silently passes.
 
-**Security.** SQL injection in values and identifiers; malformed, expired and
-revoked JWTs; refresh-token replay; unauthorized row access; policy bypass;
-oversized requests; malformed filters; log redaction.
+**Security.** The suites listed above cover SQL injection in values and
+identifiers, malformed, expired, unsigned and forged JWTs, refresh-token replay,
+unauthorized row access, policy bypass attempts, oversized requests and
+malformed filters.
+
+Still to add: an assertion over captured log output, rather than the current
+`Debug`-level redaction tests; and a timing test for the unknown-address path,
+which needs a statistical harness rather than a single measurement.
+
+Two rules apply to every security test here. It must fail for the *right*
+reason — several assert on the specific error code, not merely on a non-2xx —
+and it must check the side effect as well as the response, because a 403 with
+the row written anyway is the failure that matters.
 
 **Property-based.** Proptest over query parsing, filter serialization, type
 conversion and schema translation.

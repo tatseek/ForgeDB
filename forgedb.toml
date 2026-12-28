@@ -23,6 +23,25 @@ busy_timeout_ms = 5000
 # Concurrent readers. Writes always use one dedicated connection.
 max_readers = 4
 
+[auth]
+# Whether POST /auth/v1/signup accepts new accounts.
+signup_enabled = true
+# Access tokens cannot be revoked, so their lifetime is their only bound.
+access_token_ttl_seconds = 3600
+refresh_token_ttl_seconds = 2592000
+# Raising this is fine; the loader refuses anything below 8.
+password_min_length = 8
+# The `iss` claim written into, and required of, access tokens.
+issuer = "forgedb"
+# Per client address, over the auth routes only. 0 disables it.
+rate_limit_per_minute = 30
+#
+# Two secrets belong to this section and are environment-only:
+#   FORGEDB_JWT_SECRET         signs access tokens; at least 32 bytes.
+#                              Unset means an ephemeral key and a warning.
+#   FORGEDB_SERVICE_ROLE_KEY   bypasses row-level security.
+#                              Unset means the service role is unavailable.
+
 [log]
 # Overridden by RUST_LOG when that is set.
 filter = "info"

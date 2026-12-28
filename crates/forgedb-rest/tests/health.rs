@@ -79,9 +79,11 @@ async fn server_stops_on_shutdown_signal() {
         port: 0,
         ..Default::default()
     };
-    let server = Server::bind(&server_config, AppState::new(db))
+    let auth = forgedb_rest::prepare(&db, &forgedb_core::AuthConfig::default(), |_| None)
         .await
         .unwrap();
+    let state = AppState::new(db, auth, 0);
+    let server = Server::bind(&server_config, state).await.unwrap();
 
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     let handle = tokio::spawn(async move {

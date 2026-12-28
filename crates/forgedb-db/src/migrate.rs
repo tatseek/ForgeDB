@@ -12,12 +12,31 @@ use sha2::{Digest as _, Sha256};
 use crate::database::Database;
 use crate::error::{DbError, Result};
 
-const LEDGER_DDL: &str = "CREATE TABLE IF NOT EXISTS _forgedb_migrations (
+/// The ledger recording migrations the operator wrote.
+const USER_LEDGER: &str = "_forgedb_migrations";
+
+/// The ledger recording migrations ForgeDB applies for its own tables.
+///
+/// Kept separate so that auth and policy tables can be created at startup
+/// without appearing in the operator's `migrations/` directory, and without
+/// their version numbers colliding with the operator's.
+const INTERNAL_LEDGER: &str = "_forgedb_internal_migrations";
+
+/// DDL for one ledger.
+///
+/// `ledger` is one of the two constants above, never a caller-supplied name:
+/// an identifier cannot be bound as a parameter, so the only safe source for
+/// one is a literal.
+fn ledger_ddl(ledger: &str) -> String {
+    format!(
+        "CREATE TABLE IF NOT EXISTS {ledger} (
     version    INTEGER PRIMARY KEY,
     name       TEXT    NOT NULL,
     checksum   TEXT    NOT NULL,
     applied_at TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
-)";
+)"
+    )
+}
 
 /// A migration awaiting application.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,7 +138,18 @@ impl Database {
     /// Each migration runs in its own transaction, so a failure leaves earlier
     /// migrations applied and the failing one fully rolled back.
     pub async fn migrate(&self, migrations: Vec<Migration>) -> Result<MigrationReport> {
-        self.with_writer(move |connection| apply_all(connection, migrations))
+        self.with_writer(move |connection| apply_all(connection, migrations, USER_LEDGER))
+            .await
+    }
+
+    /// Applies ForgeDB's own migrations, recorded in a separate ledger.
+    ///
+    /// Used at startup for the tables auth and row-level security need. They
+    /// are versioned exactly as user migrations are, including drift
+    /// detection, so an upgrade that changes one is caught rather than
+    /// silently re-run.
+    pub async fn migrate_internal(&self, migrations: Vec<Migration>) -> Result<MigrationReport> {
+        self.with_writer(move |connection| apply_all(connection, migrations, INTERNAL_LEDGER))
             .await
     }
 
@@ -127,7 +157,7 @@ impl Database {
     pub async fn applied_migrations(&self) -> Result<Vec<AppliedMigration>> {
         self.with_reader(|connection| {
             connection
-                .execute_batch(LEDGER_DDL)
+                .execute_batch(&ledger_ddl(USER_LEDGER))
                 .map_err(DbError::from_driver)?;
             let mut statement = connection
                 .prepare(
@@ -193,16 +223,31 @@ fn load_directory(directory: &Path) -> Result<Vec<Migration>> {
     Ok(migrations)
 }
 
-fn apply_all(connection: &mut Connection, migrations: Vec<Migration>) -> Result<MigrationReport> {
+/// Renders an error together with its causes, for an operator-facing message.
+fn describe(error: &DbError) -> String {
+    let mut text = error.to_string();
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        text.push_str(&format!(": {cause}"));
+        source = cause.source();
+    }
+    text
+}
+
+fn apply_all(
+    connection: &mut Connection,
+    migrations: Vec<Migration>,
+    ledger: &str,
+) -> Result<MigrationReport> {
     connection
-        .execute_batch(LEDGER_DDL)
+        .execute_batch(&ledger_ddl(ledger))
         .map_err(DbError::from_driver)?;
 
     let mut report = MigrationReport::default();
     for migration in migrations {
         let recorded: Option<(String, String)> = connection
             .query_row(
-                "SELECT name, checksum FROM _forgedb_migrations WHERE version = ?1",
+                &format!("SELECT name, checksum FROM {ledger} WHERE version = ?1"),
                 [migration.version],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
@@ -225,22 +270,25 @@ fn apply_all(connection: &mut Connection, migrations: Vec<Migration>) -> Result<
 
         let transaction = connection.transaction().map_err(DbError::from_driver)?;
         transaction.execute_batch(&migration.sql).map_err(|error| {
-            let translated = DbError::from_driver(error);
+            // Migration SQL is written by the operator, not by a client, so the
+            // driver's description of what went wrong is exactly what they need
+            // and is safe to surface here. It reaches a terminal, never an HTTP
+            // response: `ApiError::from(DbError)` maps `Migration` nowhere.
             DbError::Migration {
                 name: format!("{:04}_{}", migration.version, migration.name),
-                reason: translated.to_string(),
+                reason: describe(&DbError::from_driver(error)),
             }
         })?;
         transaction
             .execute(
-                "INSERT INTO _forgedb_migrations (version, name, checksum) VALUES (?1, ?2, ?3)",
+                &format!("INSERT INTO {ledger} (version, name, checksum) VALUES (?1, ?2, ?3)"),
                 rusqlite::params![migration.version, migration.name, migration.checksum()],
             )
             .map_err(DbError::from_driver)?;
 
         let applied_at: String = transaction
             .query_row(
-                "SELECT applied_at FROM _forgedb_migrations WHERE version = ?1",
+                &format!("SELECT applied_at FROM {ledger} WHERE version = ?1"),
                 [migration.version],
                 |row| row.get(0),
             )

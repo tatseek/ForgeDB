@@ -15,13 +15,17 @@
 //!    the live schema and then quoted. A name absent from the schema never
 //!    reaches SQL.
 
+pub mod access;
 pub mod ast;
 pub mod build;
 pub mod error;
 pub mod parse;
 pub mod types;
 
-pub use ast::{Direction, Filter, Operator, Ordering, Query, Returning, Selection};
+pub use access::{Access, Predicate, RowView};
+pub use ast::{
+    Direction, Filter, IsOperand, Nulls, Operator, Ordering, Query, Returning, Selection,
+};
 pub use build::{Statement, build_delete, build_insert, build_select, build_update};
 pub use error::QueryError as Error;
 pub use error::{QueryError, Result};

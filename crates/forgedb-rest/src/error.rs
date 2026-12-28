@@ -13,6 +13,7 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use forgedb_auth::AuthError;
 use forgedb_db::DbError;
 use forgedb_sql::QueryError;
 use serde::{Deserialize, Serialize};
@@ -98,6 +99,51 @@ impl ApiError {
         Self::new(StatusCode::BAD_REQUEST, "invalid_body", message)
     }
 
+    /// 401: a credential was presented and rejected.
+    ///
+    /// One message for every reason — expired, forged, revoked, truncated — so
+    /// that a caller holding a bad token learns nothing about which.
+    pub fn invalid_token() -> Self {
+        Self::new(
+            StatusCode::UNAUTHORIZED,
+            "invalid_token",
+            "the access token is missing or not valid",
+        )
+        .with_hint("sign in again, or send no Authorization header to act anonymously")
+    }
+
+    /// 401: the route needs a credential and none was sent.
+    pub fn not_authenticated() -> Self {
+        Self::new(
+            StatusCode::UNAUTHORIZED,
+            "not_authenticated",
+            "authentication is required for this request",
+        )
+        .with_hint("send `Authorization: Bearer <access token>`")
+    }
+
+    /// 403: policy refuses this operation on this table.
+    ///
+    /// Uniform by design. A different answer for "no policy covers you" and
+    /// "a policy covers you but matches no rows" would let a caller map out
+    /// the policy set, so both arrive here identically.
+    pub fn access_denied() -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "insufficient_privilege",
+            "no permission for this operation on this table",
+        )
+    }
+
+    /// 429: too many attempts from this address.
+    pub fn rate_limited() -> Self {
+        Self::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too_many_requests",
+            "too many requests; slow down",
+        )
+    }
+
     /// 500: an unexpected internal failure.
     ///
     /// The cause is logged, never returned: internal detail is not a client
@@ -146,6 +192,7 @@ impl From<QueryError> for ApiError {
                     "add a filter such as ?id=eq.1; ForgeDB refuses whole-table mutations",
                 )
             }
+            QueryError::AccessDenied => ApiError::access_denied(),
             QueryError::LimitTooLarge { .. } => {
                 ApiError::new(StatusCode::BAD_REQUEST, "limit_too_large", message)
             }
@@ -171,6 +218,9 @@ impl From<DbError> for ApiError {
                 )
                 .with_hint("check unique, foreign key and not-null constraints")
             }
+            // A `WITH CHECK` failure: the write ran, the resulting row was
+            // refused by policy, and the transaction was rolled back.
+            DbError::Aborted { .. } => ApiError::access_denied(),
             DbError::Busy => ApiError::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "database_busy",
@@ -179,6 +229,47 @@ impl From<DbError> for ApiError {
             .with_hint("retry shortly"),
             other => {
                 tracing::error!(error = %other, "unhandled database error");
+                ApiError::internal()
+            }
+        }
+    }
+}
+
+impl From<AuthError> for ApiError {
+    /// Maps authentication failures to HTTP responses.
+    ///
+    /// The variants were already chosen for what is safe to say, so this is a
+    /// direct mapping. [`AuthError::Unavailable`] is the one exception: its
+    /// detail is logged and replaced.
+    fn from(error: AuthError) -> Self {
+        let message = error.to_string();
+        match error {
+            AuthError::InvalidCredentials => {
+                ApiError::new(StatusCode::BAD_REQUEST, "invalid_credentials", message)
+            }
+            AuthError::SignupDisabled => {
+                ApiError::new(StatusCode::FORBIDDEN, "signup_disabled", message)
+            }
+            AuthError::UserExists => {
+                ApiError::new(StatusCode::CONFLICT, "user_already_exists", message)
+            }
+            AuthError::InvalidEmail { .. } => {
+                ApiError::new(StatusCode::BAD_REQUEST, "invalid_email", message)
+            }
+            AuthError::WeakPassword { .. } => {
+                ApiError::new(StatusCode::BAD_REQUEST, "weak_password", message)
+            }
+            AuthError::InvalidToken => ApiError::invalid_token(),
+            AuthError::InvalidRefreshToken => {
+                ApiError::new(StatusCode::UNAUTHORIZED, "invalid_refresh_token", message)
+            }
+            AuthError::NotAuthenticated => ApiError::not_authenticated(),
+            AuthError::Unavailable { detail } => {
+                tracing::error!(error = %detail, "authentication failed internally");
+                ApiError::internal()
+            }
+            other => {
+                tracing::error!(error = %other, "unhandled authentication error");
                 ApiError::internal()
             }
         }
