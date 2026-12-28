@@ -1,0 +1,89 @@
+# Roadmap
+
+Milestones are gated by exit criteria, not by dates. A later chunk does not start
+because the previous one ran long; it starts when the previous one's criteria are
+met.
+
+This roadmap groups the project specification's eleven phases into six chunks,
+on the basis of which decisions must be settled before the next piece can be
+built without rework.
+
+### Chunk A — Decisions and skeleton ✅ complete
+
+Spec phases 0 and 1, plus the driver spike.
+
+Cargo workspace, shared config/error/telemetry, Axum health endpoint, tracing,
+graceful shutdown, CI, and the architecture, compatibility and decision records.
+
+*Exit criteria, all met:* clean build; health endpoint serving; crate boundaries
+documented; CI running fmt, clippy and tests; driver chosen on evidence.
+
+### Chunk B — Database layer and first vertical slice
+
+Spec phase 2 plus day 7. `forgedb-db`: open and configure (FK enforcement, WAL,
+busy timeout), parameterized execute and query, a driver-neutral row
+representation, transactions, migration tracking — and one HTTP endpoint that
+writes and reads a real row.
+
+The central design problem is the `spawn_blocking` boundary around the
+synchronous driver ([ADR-0002](DECISIONS.md)).
+
+*Exit criteria:* tested adapter with CRUD, transactions, concurrency and
+persistence across restart; a request writes and reads a row from a persistent
+file.
+
+### Chunk C — REST engine and type mapping
+
+Spec phases 3 and 5, merged. Query parameter parser, query AST, filtering,
+ordering, limit, offset, selection, CRUD, standardized errors, HTTP integration
+tests — together with the PostgreSQL↔SQLite type mapping.
+
+Merged because the two are the same problem from different directions: what
+`?id=eq.<uuid>` means depends on how a UUID is stored and compared. The largest
+chunk.
+
+*Exit criteria:* documented REST subset working end to end with parameterized
+SQL; compatibility matrix populated with passing tests; `API_SPEC.md` error
+format specified.
+
+### Chunk D — Authentication and RLS
+
+Spec phases 4 and 6. User and session schema, Argon2id, access and refresh
+tokens with rotation and revocation, logout, protected-route middleware; policy
+representation, identity resolution, enforcement on every data route,
+service-role separation, negative and bypass tests.
+
+Merged because RLS is meaningless without a verified identity and auth without
+RLS has no consumer. Code review and dedicated negative tests are mandatory
+before this chunk is marked done.
+
+*Exit criteria:* complete password-based session lifecycle; policy subset that
+fails closed and cannot be bypassed through any supported route.
+
+### Chunk E — PostgreSQL migration
+
+Spec phase 7. Engine-neutral schema model, DDL export, data export and import,
+validation (row counts, primary-key uniqueness, foreign-key integrity, null
+counts, checksums), and the migration report.
+
+*Exit criteria:* a representative fixture database migrated to PostgreSQL in a
+container and validated, with a report that states unsupported objects
+explicitly.
+
+### Chunk F — CLI, hardening and release
+
+Spec phases 8, 9 and 10. `init`, `start`, `status`, database migration commands,
+safe `reset` and `inspect`; property and security suites, concurrency and
+recovery tests, Criterion benchmarks; example application and documentation
+assembly.
+
+*Exit criteria:* another developer can build, run, test and understand the
+supported subset from the repository alone; reproducible benchmarks; no known
+critical security issue in implemented scope.
+
+## Documentation
+
+Documentation is not deferred to Chunk F. Each document is written in the chunk
+that creates its subject: `DATABASE_DESIGN.md` in B, `API_SPEC.md` and
+`COMPATIBILITY.md` in C, `AUTH_DESIGN.md`, `RLS_DESIGN.md` and `SECURITY.md` in
+D, `MIGRATION_DESIGN.md` in E. Chunk F assembles, it does not reconstruct.

@@ -1,0 +1,10 @@
+//! Shared foundations for ForgeDB: configuration, error types and telemetry setup.
+//!
+//! This crate is the innermost layer of the workspace. It must not depend on any
+//! other ForgeDB crate, on HTTP types, or on a database driver.
+
+pub mod config;
+pub mod error;
+pub mod telemetry;
+
+pub use error::{Error, Result};

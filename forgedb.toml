@@ -1,0 +1,22 @@
+# ForgeDB project configuration.
+#
+# Every key below is optional; the values shown are the built-in defaults.
+# Environment variables override this file, e.g. FORGEDB_SERVER_PORT=9000.
+#
+# Secrets (signing keys, database credentials) are NOT read from this file.
+# They come from the environment only, so a committed config cannot leak them.
+
+[server]
+# Loopback by default: a fresh project is not reachable from the network.
+host = "127.0.0.1"
+port = 8080
+max_body_bytes = 1048576
+shutdown_grace_seconds = 10
+
+[database]
+path = "forgedb.db"
+
+[log]
+# Overridden by RUST_LOG when that is set.
+filter = "info"
+json = false

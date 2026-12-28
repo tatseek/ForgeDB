@@ -1,0 +1,10 @@
+[package]
+name = "spike-rusqlite"
+version = "0.0.0"
+edition = "2021"
+
+[dependencies]
+rusqlite = { version = "0.44", features = ["bundled", "uuid", "serde_json"] }
+tokio = { version = "1.55", features = ["rt-multi-thread", "macros"] }
+
+[workspace]

@@ -1,0 +1,2 @@
+# Keep cognitive load low in request-handling paths.
+cognitive-complexity-threshold = 20

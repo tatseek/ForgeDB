@@ -1,0 +1,10 @@
+[package]
+name = "spike-libsql"
+version = "0.0.0"
+edition = "2021"
+
+[dependencies]
+libsql = { version = "0.10", default-features = false, features = ["core"] }
+tokio = { version = "1.55", features = ["rt-multi-thread", "macros"] }
+
+[workspace]
