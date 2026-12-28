@@ -1,5 +1,9 @@
 # ForgeDB
 
+[![CI](https://github.com/tatseek/ForgeDB/actions/workflows/ci.yml/badge.svg)](https://github.com/tatseek/ForgeDB/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![Rust](https://img.shields.io/badge/rust-1.101%2B-orange.svg)](https://www.rust-lang.org)
+
 A lightweight, self-hostable backend in Rust: a deliberately small subset of
 Supabase-like capabilities over an embedded SQLite database, with a documented
 and validated path to PostgreSQL.
@@ -22,6 +26,8 @@ and validated path to PostgreSQL.
 ## Build and run
 
 ```bash
+git clone https://github.com/tatseek/ForgeDB.git
+cd ForgeDB
 cargo build --workspace
 cargo run -p forgedb-cli -- start
 ```

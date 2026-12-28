@@ -48,7 +48,7 @@ error — defaults apply — so `forgedb start` works in an empty directory.
 
 ## ADR-0002 — Use `rusqlite` (bundled SQLite) as the initial embedded driver
 
-**Date:** 2026-12-28 · **Status:** Proposed — awaiting approval
+**Date:** 2026-12-28 · **Status:** Accepted
 
 ### Context
 
