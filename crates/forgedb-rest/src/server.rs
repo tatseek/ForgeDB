@@ -43,7 +43,14 @@ pub enum ServeError {
 pub fn router(config: &ServerConfig, state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
-        .route("/rest/v1/{table}", get(data::select).post(data::insert))
+        .route(
+            "/rest/v1/{table}",
+            get(data::select)
+                .post(data::insert)
+                .patch(data::update)
+                .delete(data::delete)
+                .fallback(data::method_not_allowed),
+        )
         .with_state(state)
         .layer(RequestBodyLimitLayer::new(config.max_body_bytes))
         .layer(TraceLayer::new_for_http())

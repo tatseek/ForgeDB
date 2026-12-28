@@ -9,8 +9,9 @@ Supabase-like capabilities over an embedded SQLite database, with a documented
 and validated path to PostgreSQL.
 
 > **Experimental — pre-release.** Today ForgeDB runs a persistent embedded
-> SQLite database with schema migrations and a two-operation data API: read a
-> table, insert a row.
+> SQLite database with schema migrations, full CRUD over a PostgREST-shaped
+> query grammar, and a PostgreSQL-facing type mapping verified against a real
+> PostgreSQL instance.
 >
 > **There is no authentication and no row-level security.** Any caller that can
 > reach the port can read and write any table. ForgeDB binds loopback by default
@@ -53,12 +54,13 @@ startup.
 
 ```bash
 mkdir -p migrations
-cat > migrations/0001_create_notes.sql <<'SQL'
-CREATE TABLE notes (
-    id         INTEGER PRIMARY KEY,
-    title      TEXT NOT NULL UNIQUE,
-    body       TEXT,
-    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+cat > migrations/0001_create_people.sql <<'SQL'
+CREATE TABLE people (
+    id      UUID PRIMARY KEY,
+    name    TEXT NOT NULL,
+    active  BOOLEAN NOT NULL DEFAULT 1,
+    joined  TIMESTAMPTZ,
+    profile JSONB
 );
 SQL
 
@@ -66,25 +68,54 @@ cargo run -p forgedb-cli -- start
 ```
 
 ```console
-$ curl -s -X POST http://127.0.0.1:8080/rest/v1/notes \
-    -H 'Content-Type: application/json' \
-    -d '{"title":"first","body":"hello"}'
-
-$ curl -s http://127.0.0.1:8080/rest/v1/notes
-[{"id":1,"title":"first","body":"hello","created_at":"2026-12-28T17:24:09Z"}]
+$ curl -s -X POST http://127.0.0.1:8080/rest/v1/people \
+    -H 'Content-Type: application/json' -H 'Prefer: return=representation' \
+    -d '{"id":"550E8400-E29B-41D4-A716-446655440000","name":"Ada",
+         "joined":"2026-12-28T12:24:09-05:00","profile":{"b":[1,2],"a":"x"}}'
+[{"id":"550e8400-e29b-41d4-a716-446655440000","name":"Ada","active":true,
+  "joined":"2026-12-28T17:24:09+00:00","profile":{"b":[1,2],"a":"x"}}]
 ```
 
-The row is in `forgedb.db` and survives a restart.
+Note what happened on the way in: the UUID was canonicalised, the timestamp was
+converted to UTC, and the boolean came back as `true` rather than `1` — the
+forms PostgreSQL would produce. SQLite enforces none of that; ForgeDB does.
+
+```console
+$ curl -s 'http://127.0.0.1:8080/rest/v1/people?select=name,active&order=name.desc&limit=10'
+[{"name":"Grace","active":false},{"name":"Ada","active":true}]
+
+$ curl -s -X PATCH 'http://127.0.0.1:8080/rest/v1/people?name=eq.Grace' \
+    -H 'Content-Type: application/json' -d '{"active":true}'
+```
+
+The rows are in `forgedb.db` and survive a restart.
 
 Migrations are forward-only and checksummed: editing one that has already been
 applied fails startup rather than leaving the schema and the files disagreeing.
 
-### What the data API does not do yet
+### Query grammar
 
-No filters, no `select=`, no ordering, no pagination, no `PATCH` or `DELETE`, no
-bulk insert. Reads are capped at 1000 rows. These are absent rather than
-half-working: an unsupported request shape returns an actionable error instead of
-being guessed at. See [`docs/API_SPEC.md`](docs/API_SPEC.md).
+`eq`, `neq`, `gt`, `gte`, `lt`, `lte`, `like`, `ilike`, `in`, `is`, plus
+`select=`, `order=`, `limit=`, `offset=` and `Prefer: return=representation`.
+Filters combine with AND. Full reference: [`docs/API_SPEC.md`](docs/API_SPEC.md).
+
+### Two things that differ from PostgREST
+
+**An unfiltered `PATCH` or `DELETE` is refused** with 400, where PostgREST
+applies it to every row. With no authentication in front of it, a client that
+drops a query parameter would otherwise wipe a table
+([ADR-0009](docs/DECISIONS.md)).
+
+**Unmapped column types are refused**, not passed through. `NUMERIC` is exact in
+PostgreSQL and has no SQLite equivalent, so ForgeDB returns 501 rather than
+quietly storing a float ([ADR-0007](docs/DECISIONS.md)).
+
+### Not implemented yet
+
+Boolean composition (`and`/`or`/`not`), bulk insert, upsert, resource embedding,
+`select=alias:column`, and `Content-Range` counts. Reads are capped at 1000
+rows. These are absent rather than half-working: an unsupported request shape
+returns an actionable error instead of being guessed at.
 
 ## Configuration
 
@@ -122,10 +153,12 @@ cargo test --workspace
 ```
 crates/forgedb-core/   configuration, errors, telemetry
 crates/forgedb-db/     connection pool, transactions, migrations, schema
+crates/forgedb-sql/    query grammar, type mapping, SQL generation
 crates/forgedb-rest/   routes, request parsing, response formatting
 crates/forgedb-cli/    the `forgedb` binary
 docs/                  architecture, compatibility, API, security, decisions
 spikes/                runnable reproductions behind recorded decisions
+scripts/               PostgreSQL fixture capture
 ```
 
 Crates are created when they have working functionality, not ahead of need. See

@@ -59,3 +59,16 @@ dataset size and the exact command.
   lookup — keep it that way.
 - Add new internal tables with the `_forgedb_` prefix so schema introspection
   hides them from the data API.
+
+## Query engine rules
+
+- Keep parsing and generation separate. `parse_query` takes key/value pairs, not
+  an HTTP request; `build_*` takes a parsed query, not a request. Both are
+  testable without the other.
+- Never format a caller's value into SQL text. Bind it.
+- A new type means a new fixture case: add it to
+  `scripts/capture-postgres-fixtures.sh`, re-run the script, and let
+  `postgres_parity.rs` prove the rendering matches PostgreSQL.
+- A deliberate difference from PostgREST needs an ADR *and* a row in
+  `COMPATIBILITY.md`'s known-differences table. `postgres_parity.rs` fails if a
+  documented difference silently disappears, so remove the entry when you fix it.

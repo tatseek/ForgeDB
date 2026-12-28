@@ -10,9 +10,11 @@ repository.workspace = true
 [dependencies]
 forgedb-core = { workspace = true }
 forgedb-db = { workspace = true }
+forgedb-sql = { workspace = true }
 axum = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+serde_urlencoded = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tower-http = { workspace = true }

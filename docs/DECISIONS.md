@@ -302,3 +302,175 @@ to be discovered.
 The query engine milestone extends these routes rather than replacing them. The
 JSON↔storage-class mapping in `forgedb-rest::json` is deliberately minimal and
 moves into the type-mapping layer when that exists.
+
+
+---
+
+## ADR-0007 — Declared types are enforced by ForgeDB, and unmapped types are refused
+
+**Date:** 2026-12-28 · **Status:** Accepted
+
+### Context
+
+SQLite has five storage classes and does not enforce declared types: a column
+declared `UUID` will happily store `"nope"`. PostgreSQL enforces its types. If
+ForgeDB passes values through unchecked, a migration to PostgreSQL fails much
+later, on a much larger dataset, with no way to tell which rows are at fault.
+
+### Decision
+
+`forgedb-sql::types` reads each column's **declared** type, maps it to a
+`LogicalType`, and enforces the corresponding semantics itself — validating on
+write and rendering a canonical form on read.
+
+| Declared | Stored as | Canonical form |
+|---|---|---|
+| `TEXT`, `VARCHAR`, `CHAR` | TEXT | — |
+| `SMALLINT`…`BIGSERIAL` | INTEGER | 64-bit signed; wider values refused |
+| `REAL`, `DOUBLE PRECISION` | REAL | — |
+| `BOOLEAN`, `BOOL` | INTEGER 0/1 | JSON `true`/`false` |
+| `UUID` | TEXT | lowercase 8-4-4-4-12 |
+| `JSON`, `JSONB` | TEXT | parsed structure, client key order |
+| `TIMESTAMP`, `TIMESTAMPTZ` | TEXT | `YYYY-MM-DDTHH:MM:SS.ffffff+00:00` |
+| `DATE` | TEXT | `YYYY-MM-DD` |
+| `BYTEA`, `BLOB` | BLOB | `\xdeadbeef` |
+
+**An unmapped declared type is an error, not a passthrough.** `NUMERIC`,
+`MONEY`, `INET` and arrays return 501 `unsupported_type` naming the column. An
+*undeclared* type is also unsupported: a column ForgeDB cannot reason about is
+one whose migration behaviour it cannot promise. Selecting only the mappable
+columns remains a workaround, so one odd column does not make a table unusable.
+
+`NUMERIC` is the case worth naming: it is exact in PostgreSQL and has no SQLite
+equivalent. Treating it as a float would silently lose precision in money
+columns, which is exactly the kind of failure a migration tool must not cause.
+
+### Evidence
+
+The canonical forms are not guesses. `scripts/capture-postgres-fixtures.sh`
+captures PostgreSQL's own `to_json()` output — which is what PostgREST returns —
+into `crates/forgedb-sql/tests/fixtures/postgres_types.json`, recording the
+server version. `tests/postgres_parity.rs` asserts ForgeDB produces the same
+bytes.
+
+Against PostgreSQL 17.12, ForgeDB matches on every captured case. The single
+documented deviation is jsonb key ordering (below).
+
+### Consequences
+
+- Validation happens on write, where the offending row is identifiable.
+- Comparison operands go through the same validation, so `?id=eq.not-a-uuid` is
+  a 400 rather than a query that quietly matches nothing.
+- Adding a type means adding a fixture case, so a compatibility claim always has
+  captured evidence behind it.
+
+---
+
+## ADR-0008 — Timestamps are stored fixed width and rendered PostgreSQL's way
+
+**Date:** 2026-12-28 · **Status:** Accepted
+
+### Context
+
+PostgreSQL renders `to_json(timestamptz)` with a variable-length fraction:
+`...:09+00:00`, `...:09.5+00:00`, `...:09.123456+00:00`. SQLite compares TEXT
+lexicographically, and those three forms do not sort chronologically — `.` is
+below `+` in ASCII, so `...:09.5` sorts *before* `...:09`, inverting a range
+filter.
+
+Matching PostgreSQL's output byte for byte and having correct `gt`/`lt` looked
+mutually exclusive.
+
+### Decision
+
+They are not, because storage and rendering need not be the same string.
+
+- **Stored:** `YYYY-MM-DDTHH:MM:SS.ffffff+00:00`, fixed width, fraction always
+  present, offsets converted to UTC. Lexicographic order is chronological order.
+- **Rendered:** trailing zeros trimmed and a zero fraction omitted, which is
+  exactly what PostgreSQL emits.
+
+Microsecond resolution matches PostgreSQL's. Fractions are truncated rather than
+rounded, so a value never moves forward past a boundary a range filter depends
+on.
+
+### Consequences
+
+`tests/postgres_parity.rs` asserts the rendered form matches PostgreSQL exactly,
+and a separate test asserts the stored form is fixed width and sorts correctly.
+Both properties are pinned, so a change to one cannot quietly break the other.
+
+The storage form is what a PostgreSQL migration will carry, and it re-parses as
+a valid `timestamptz`.
+
+---
+
+## ADR-0009 — Unfiltered `PATCH` and `DELETE` are refused
+
+**Date:** 2026-12-28 · **Status:** Accepted · **Deviates from PostgREST**
+
+### Context
+
+PostgREST applies a `PATCH` or `DELETE` with no filter to **every row** in the
+table. ForgeDB has no authentication and no row-level security yet, so anything
+that can reach the port can issue one.
+
+### Decision
+
+A `PATCH` or `DELETE` with no filter returns 400 `unfiltered_mutation` with a
+hint, and changes nothing. There is no override.
+
+This is a deliberate, documented deviation from the compatibility target. The
+reasoning: a client that drops a query parameter — a bug, a mis-built URL, a
+missing variable — turns an intended single-row delete into a table wipe, and
+the mistake is not recoverable from the API. Every other deviation in ForgeDB is
+in the direction of refusing what it cannot do correctly; this one refuses what
+it *can* do, because the failure mode is unrecoverable data loss.
+
+### Alternatives considered
+
+- **Match PostgREST exactly.** Rejected for the reason above. PostgREST is
+  normally deployed behind authentication and RLS, which ForgeDB does not have.
+- **An explicit opt-in**, such as a `Prefer` token or a config flag. Reasonable,
+  and the likely resolution — but adding an escape hatch before anyone has asked
+  for the behaviour is speculative. Revisit when RLS lands, since RLS changes
+  who can issue one at all.
+
+### Consequences
+
+Client code written against PostgREST that relies on whole-table mutations will
+get a 400 with an actionable message rather than silent data loss. Recorded in
+`COMPATIBILITY.md` as a known deviation, and tested by
+`query.rs::unfiltered_mutations_are_refused`.
+
+---
+
+## ADR-0010 — `LIKE` is made case-sensitive
+
+**Date:** 2026-12-28 · **Status:** Accepted
+
+### Context
+
+SQLite's `LIKE` ignores ASCII case by default. PostgreSQL's does not — that is
+the entire difference between `like` and `ilike`. Left alone, ForgeDB's two
+operators would have been the same operator, and `?name=like.*AM*` would have
+matched `Damson`.
+
+This was found by a test, not by reading: an assertion about `ilike` failed for
+an unrelated reason, and checking why surfaced that `like` was not
+case-sensitive either.
+
+### Decision
+
+Every connection sets `PRAGMA case_sensitive_like = ON`. `ilike` compares
+`UPPER(column) LIKE UPPER(pattern)`, so it is unaffected.
+
+### Consequences
+
+`like` now means what it means in PostgREST. The pragma is set in the one
+function that opens connections, alongside the other pragmas, so no connection
+can be missing it. Tested by `query.rs::like_is_case_sensitive_and_ilike_is_not`.
+
+Pattern translation also escapes a literal `%` or `_` in the caller's text and
+declares the escape character in the generated SQL, so searching for a percent
+sign does not become a wildcard search.

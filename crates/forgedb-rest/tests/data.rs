@@ -166,14 +166,46 @@ async fn non_object_and_empty_bodies_are_rejected() {
 }
 
 #[tokio::test]
-async fn nested_values_are_rejected_rather_than_stringified() {
+async fn nested_values_are_rejected_on_a_text_column() {
     let server = server_with_notes().await;
+    // `body` is TEXT. A nested document is a type error, not something to
+    // stringify: accepting it would imply JSON support on a TEXT column.
     let (status, body) = server
         .post_json("/rest/v1/notes", json!({"title": "a", "body": {"a": 1}}))
         .await;
     assert_eq!(status, 400);
     let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(parsed["code"], json!("invalid_body"));
+    assert_eq!(parsed["code"], json!("invalid_value"));
+    assert!(
+        parsed["message"].as_str().unwrap().contains("body"),
+        "the column is named"
+    );
+}
+
+#[tokio::test]
+async fn a_json_column_accepts_and_returns_structure() {
+    let server = TestServer::start().await;
+    server
+        .migrate(
+            1,
+            "docs",
+            "CREATE TABLE docs(id INTEGER PRIMARY KEY, payload JSONB)",
+        )
+        .await;
+
+    let document = json!({"b": [1, 2, {"deep": true}], "a": "x"});
+    let (status, _) = server
+        .post_json("/rest/v1/docs", json!({"payload": document}))
+        .await;
+    assert_eq!(status, 201);
+
+    let (status, body) = server.get_json("/rest/v1/docs").await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        body.as_array().unwrap()[0]["payload"],
+        document,
+        "a JSON column round-trips as structure, not as a string",
+    );
 }
 
 /// Identifiers cannot be bound as SQL parameters, so they are validated against
@@ -254,6 +286,32 @@ async fn a_column_named_with_a_quote_is_handled() {
     let (status, body) = server.get_json("/rest/v1/odd").await;
     assert_eq!(status, 200);
     assert_eq!(body.as_array().unwrap()[0]["we\"ird"], json!("value"));
+}
+
+#[tokio::test]
+async fn bytea_columns_use_the_postgresql_hex_form() {
+    let server = TestServer::start().await;
+    server
+        .migrate(
+            1,
+            "blobs",
+            "CREATE TABLE blobs(id INTEGER PRIMARY KEY, data BYTEA)",
+        )
+        .await;
+
+    let (status, _) = server
+        .post_json("/rest/v1/blobs", json!({"data": "\\xdeadbeef"}))
+        .await;
+    assert_eq!(status, 201);
+
+    let (_, body) = server.get_json("/rest/v1/blobs").await;
+    assert_eq!(body.as_array().unwrap()[0]["data"], json!("\\xdeadbeef"));
+
+    // Raw text is not silently accepted as binary.
+    let (status, _) = server
+        .post_json("/rest/v1/blobs", json!({"data": "deadbeef"}))
+        .await;
+    assert_eq!(status, 400);
 }
 
 #[tokio::test]

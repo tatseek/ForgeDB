@@ -102,90 +102,196 @@ $ curl -s http://127.0.0.1:8080/health
 
 ---
 
+### Query grammar
+
+Applies to `GET`, `PATCH` and `DELETE`. Filters combine with **AND**; there is
+no `or` and no nesting, deferred until the flat grammar is proven.
+
+#### Filters — `?column=operator.value`
+
+| Operator | Example | SQL |
+|---|---|---|
+| `eq` | `?id=eq.1` | `=` |
+| `neq` | `?status=neq.disabled` | `<>` |
+| `gt` | `?age=gt.18` | `>` |
+| `gte` | `?age=gte.18` | `>=` |
+| `lt` | `?age=lt.65` | `<` |
+| `lte` | `?age=lte.65` | `<=` |
+| `like` | `?name=like.*sam*` | `LIKE` — case-sensitive |
+| `ilike` | `?name=ilike.*sam*` | case-insensitive |
+| `in` | `?id=in.(a,b,c)` | `IN` |
+| `is` | `?deleted_at=is.null` | `IS NULL` |
+
+`*` is the wildcard, as in PostgREST. A literal `%` or `_` in the value is
+escaped, so `?name=like.100%25*` searches for a percent sign rather than
+matching everything.
+
+`is.` accepts `null`, `not.null`, `true`, `false` and nothing else.
+
+`in.(...)` elements may be double-quoted to carry a comma: `in.("a,b",c)`. An
+empty list `in.()` is rejected rather than matching nothing.
+
+`neq` does not match rows where the column is NULL — SQL three-valued logic,
+same as PostgREST.
+
+**Operands are validated against the column's type.** `?id=eq.not-a-uuid` on a
+`UUID` column returns 400 `invalid_value`, rather than a query that silently
+matches nothing.
+
+#### Other parameters
+
+| Parameter | Example | Notes |
+|---|---|---|
+| `select` | `?select=id,name` | Returned in the order requested. `*` means all. Renaming (`alias:col`) and embedding are **not** supported and are rejected. |
+| `order` | `?order=created_at.desc` | Comma-separated. `.asc` (default), `.desc`, `.nullsfirst`, `.nullslast`. |
+| `limit` | `?limit=20` | Max 1000. |
+| `offset` | `?offset=40` | |
+
+A request with no `limit` is still bounded at 1000 rows.
+
+#### The `Prefer` header
+
+| Value | Effect |
+|---|---|
+| `return=minimal` | Default. `POST` → 201 empty, `PATCH`/`DELETE` → 204 empty. |
+| `return=representation` | Affected rows in the body. `POST` → 201, `PATCH`/`DELETE` → 200. |
+
+Rows come back via SQL `RETURNING`, so the mutation and the read of its result
+are one statement. Unrecognised preferences are ignored, per RFC 7240.
+
+---
+
 ### `GET /rest/v1/{table}`
 
-Returns every column of up to 1000 rows.
-
 > **No authentication and no row-level security exist yet**, so any caller may
-> read any user table. ForgeDB binds loopback by default for this reason.
+> read any table. ForgeDB binds loopback by default for this reason.
 
-**Authentication:** none yet. **RLS:** not implemented.
-
-**Query parameters:** none. Filtering, column selection, ordering and pagination
-are the query-engine milestone; an unrecognised parameter is ignored today and
-will become an error when the grammar exists.
-
-**Response — `200 OK`:** a JSON array of objects, one per row. An empty table
-returns `[]`, not `404`.
+**Response — `200 OK`:** a JSON array of objects. An empty table returns `[]`.
 
 ```console
-$ curl -s http://127.0.0.1:8080/rest/v1/notes
-[{"id":1,"title":"first","body":"hello","created_at":"2026-12-28T17:24:09Z"}]
+$ curl -s 'http://127.0.0.1:8080/rest/v1/people?select=name,active&order=name.desc'
+[{"name":"Grace","active":false},{"name":"Ada","active":true}]
 ```
-
-Values map by storage class: NULL to `null`, INTEGER to a number, REAL to a
-number, TEXT to a string. A BLOB renders as `{"encoding":"hex","data":"..."}`
-rather than a bare string, so an encoded blob cannot be mistaken for text that
-happened to look encoded.
 
 | Code | When |
 |---|---|
 | 200 | Rows returned, possibly none |
-| 404 | `undefined_table` — unknown, internal (`_forgedb_*`), or engine (`sqlite_*`) |
-
-**The 1000-row cap is a cap, not a page size.** With no `limit`/`offset` there is
-no way to reach past it; real pagination arrives with the query engine.
+| 400 | Grammar or operand error |
+| 404 | `undefined_table` |
+| 501 | `unsupported_type` — a projected column declares a type ForgeDB cannot map |
 
 ---
 
 ### `POST /rest/v1/{table}`
 
-Inserts one row from a flat JSON object.
-
-> Same caveat: no authentication, no row-level security.
-
-**Request body:** a JSON object of column names to scalar values. Columns are
-validated against the live schema. Omitted columns take their database default.
+Inserts one row from a flat JSON object. Omitted columns take their database
+default.
 
 ```console
-$ curl -s -X POST http://127.0.0.1:8080/rest/v1/notes \
+$ curl -s -X POST http://127.0.0.1:8080/rest/v1/people \
     -H 'Content-Type: application/json' \
-    -d '{"title":"first","body":"hello"}'
+    -H 'Prefer: return=representation' \
+    -d '{"id":"550E8400-E29B-41D4-A716-446655440000","name":"Ada"}'
+[{"id":"550e8400-e29b-41d4-a716-446655440000","name":"Ada","active":true}]
 ```
 
-Accepted value types: string, number, boolean (stored as 0/1), and null. Nested
-objects and arrays are **rejected**, not stringified — accepting them would imply
-JSON column support that does not exist, and a client could not tell the
-difference. Numbers above `i64::MAX` are rejected rather than stored as a lossy
-float.
-
-**Response — `201 Created`:** empty body. `Prefer: return=representation` is not
-implemented; the header is currently ignored.
+Values are validated against each column's declared type — see the type table
+below. Bulk insert is not supported: a JSON array returns 400 rather than
+inserting its first element.
 
 | Code | When |
 |---|---|
 | 201 | Row inserted |
-| 400 | `invalid_body` — malformed JSON, not an object, no fields, or an unsupported value |
-| 400 | `undefined_column` — a field is not a column of the table |
+| 400 | `invalid_body`, `undefined_column`, `invalid_value` |
 | 404 | `undefined_table` |
 | 409 | `constraint_violation` |
 | 413 | Body exceeds `server.max_body_bytes` |
-| 503 | `database_busy` |
+| 501 | `unsupported_type` |
 
-Bulk insert is not supported: a JSON array returns 400 rather than inserting its
-first element.
+---
+
+### `PATCH /rest/v1/{table}`
+
+Updates matching rows. Body is a JSON object of columns to set.
+
+```console
+$ curl -s -X PATCH 'http://127.0.0.1:8080/rest/v1/people?name=eq.Grace' \
+    -H 'Content-Type: application/json' -d '{"active":true}'
+```
+
+> **At least one filter is required.** An unfiltered `PATCH` returns 400
+> `unfiltered_mutation` and changes nothing. This is a deliberate deviation from
+> PostgREST, which updates every row; see [ADR-0009](DECISIONS.md).
+
+| Code | When |
+|---|---|
+| 204 | Applied, `return=minimal` |
+| 200 | Applied, `return=representation` |
+| 400 | `unfiltered_mutation`, grammar, body or value errors |
+| 404 | `undefined_table` |
+| 409 | `constraint_violation` |
+
+Matching no rows is **not** an error, as in PostgREST.
+
+---
+
+### `DELETE /rest/v1/{table}`
+
+Deletes matching rows. Same filter requirement as `PATCH`.
+
+| Code | When |
+|---|---|
+| 204 | Applied, `return=minimal` |
+| 200 | Applied, `return=representation` |
+| 400 | `unfiltered_mutation` or grammar errors |
+| 404 | `undefined_table` |
+
+---
+
+### Other methods
+
+Any other method on a table route returns `405` with an `Allow` header.
+
+---
+
+## Type mapping
+
+A column's **declared** type decides how values are validated and rendered.
+SQLite enforces nothing, so ForgeDB does.
+
+| Declared type | JSON in | JSON out |
+|---|---|---|
+| `TEXT`, `VARCHAR(n)`, `CHAR` | string | string |
+| `SMALLINT`, `INT`, `BIGINT`, `SERIAL` | number (whole, 64-bit signed) | number |
+| `REAL`, `DOUBLE PRECISION` | number | number |
+| `BOOLEAN`, `BOOL` | `true` / `false` | `true` / `false` |
+| `UUID` | string, any accepted form | canonical lowercase |
+| `JSON`, `JSONB` | any JSON value | the same structure |
+| `TIMESTAMP`, `TIMESTAMPTZ` | ISO-8601 string | `2026-12-28T17:24:09+00:00` |
+| `DATE` | `YYYY-MM-DD` | `YYYY-MM-DD` |
+| `BYTEA`, `BLOB` | `"\xdeadbeef"` | `"\xdeadbeef"` |
+
+`NULL` is accepted and returned for every type.
+
+UUIDs accept hyphenated, unhyphenated, braced and upper-case input and are
+stored canonically — the same normalisation PostgreSQL performs. Timestamps
+accept an offset and are converted to UTC.
+
+**Unmapped declared types are refused**, not passed through: `NUMERIC`,
+`DECIMAL`, `MONEY`, `INET`, arrays and undeclared columns return 501
+`unsupported_type` naming the column. `?select=` of only the mappable columns is
+the workaround. Rationale: [ADR-0007](DECISIONS.md).
+
+These renderings are verified against a real PostgreSQL instance; see
+`docs/COMPATIBILITY.md`.
 
 ---
 
 ## Planned — no contract yet
 
-### Data API
+Boolean composition (`and`, `or`, `not`), bulk insert, upsert
+(`Prefer: resolution=merge-duplicates`), `Prefer: count=exact`, resource
+embedding, computed columns, and single-object responses
+(`Accept: application/vnd.pgrst.object+json`).
 
-`PATCH` and `DELETE` on `/rest/v1/{table}`; the filter grammar (`eq`, `neq`,
-`gt`, `gte`, `lt`, `lte`, `like`, `ilike`, `in`, `is`), `select=`, `order=`,
-`limit=`, `offset=`, and `Prefer: return=representation`. Chunk C.
-
-### Auth API
-
-`POST /auth/v1/signup`, `POST /auth/v1/token`, `POST /auth/v1/logout`,
-`GET /auth/v1/user`, `POST /auth/v1/recover`. Chunk D.
+Authentication and row-level security: Chunk D.

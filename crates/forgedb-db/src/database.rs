@@ -170,6 +170,20 @@ impl Database {
         .await
     }
 
+    /// Executes a statement with a `RETURNING` clause and collects the rows.
+    ///
+    /// Runs on the writer connection, so the mutation and the read of its
+    /// result are one statement and cannot interleave with another write.
+    pub async fn execute_returning(
+        &self,
+        sql: impl Into<String>,
+        params: Vec<Value>,
+    ) -> Result<Rows> {
+        let sql = sql.into();
+        self.with_writer(move |connection| collect(connection, &sql, &params))
+            .await
+    }
+
     /// Runs `work` inside a transaction, committing on `Ok` and rolling back on
     /// `Err` or panic.
     pub async fn transaction<F, T>(&self, work: F) -> Result<T>
@@ -263,6 +277,9 @@ fn open_connection(path: &Path, busy_timeout_ms: u64) -> Result<Connection> {
         // Off by default in SQLite, for backwards compatibility.
         connection.pragma_update(None, "foreign_keys", "ON")?;
         connection.busy_timeout(std::time::Duration::from_millis(busy_timeout_ms))?;
+        // SQLite's LIKE ignores ASCII case by default; PostgreSQL's does not.
+        // Without this, `like` and `ilike` would be the same operator.
+        connection.pragma_update(None, "case_sensitive_like", true)?;
         // NORMAL is the documented companion to WAL: durable across process
         // crashes, and only at risk of losing the most recent commits if the
         // host loses power.

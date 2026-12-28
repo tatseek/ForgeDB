@@ -17,21 +17,39 @@ CI runs all three on Linux and Windows, plus a release build.
 
 | Layer | Location | Count | What it covers |
 |---|---|---|---|
-| Unit | `forgedb-core/src/config.rs` | 10 | Defaults, TOML parsing, unknown-key rejection, env override precedence, malformed values, validation, secret non-disclosure |
+| Unit | `forgedb-core/src/config.rs` | 10 | Config defaults, parsing, env overrides, validation, secret non-disclosure |
 | Unit | `forgedb-db/src/{schema,migrate}.rs` | 3 | Identifier quoting, checksum stability, missing migration directory |
-| Unit | `forgedb-rest/src/json.rs` | 5 | Storage-class mapping, oversized numbers, non-finite reals, blob rendering, nested-value rejection |
-| Integration | `forgedb-db/tests/database.rs` | 11 | CRUD, all storage classes, constraints, foreign keys, commit/rollback, concurrent writers and readers, reopen persistence, malformed SQL, external write-lock timeout |
-| Integration | `forgedb-db/tests/migrations.rs` | 10 | Apply-once, ordering, drift rejection, failure rollback, directory loading, duplicate versions, bad file names, internal-table hiding, column metadata |
-| Integration | `forgedb-rest/tests/health.rs` | 5 | Health body and status, path non-disclosure, 404 routing, body-size limit, graceful shutdown |
-| Integration | `forgedb-rest/tests/data.rs` | 15 | Write-then-read over HTTP, empty tables, error shapes, internal-table lockout, identifier and value injection, constraint mapping, body validation |
+| Unit | `forgedb-rest/src/prefer.rs` | 4 | `Prefer` header parsing |
+| Integration | `forgedb-db/tests/database.rs` | 11 | CRUD, storage classes, constraints, transactions, concurrency, persistence, busy timeout |
+| Integration | `forgedb-db/tests/migrations.rs` | 10 | Apply-once, ordering, drift, rollback, directory loading, schema metadata |
+| Unit | `forgedb-sql/tests/types.rs` | 15 | Type mapping, canonicalisation, validation, rejection of unmapped types |
+| Unit | `forgedb-sql/tests/grammar.rs` | 15 | Every operator, `select`/`order`/`limit`/`offset`, SQL generation, binding, unfiltered-mutation refusal |
+| Compatibility | `forgedb-sql/tests/postgres_parity.rs` | 7 | ForgeDB output vs captured PostgreSQL output |
+| Integration | `forgedb-rest/tests/health.rs` | 5 | Health, path non-disclosure, routing, body limit, shutdown |
+| Integration | `forgedb-rest/tests/data.rs` | 17 | Write-then-read, error shapes, internal-table lockout, injection, type round-trips |
+| Integration | `forgedb-rest/tests/query.rs` | 17 | Filters, ordering, pagination, PATCH/DELETE, `Prefer`, grammar errors |
 
-Total: 59 passing, 0 ignored.
+Total: 114 passing, 0 ignored.
 
-Security-relevant behaviour is covered by named tests today — injection through
-identifiers and values, internal-table reachability, driver-message disclosure,
-database-path disclosure — but there is no dedicated security *suite* yet, and
-no compatibility, property or benchmark suites. Those arrive with the features
-they test, not before.
+## Compatibility testing
+
+Type claims are checked against a real PostgreSQL instance, not against
+hand-written expectations.
+
+```bash
+./scripts/capture-postgres-fixtures.sh            # requires Docker
+cargo test -p forgedb-sql --test postgres_parity
+```
+
+The script starts PostgreSQL in a container, runs each case through `to_json()`
+— which is what PostgREST returns to a client — and writes
+`crates/forgedb-sql/tests/fixtures/postgres_types.json`, recording the server
+version. The fixture is checked in, so the parity tests run in CI without
+Docker; re-run the script when the type mapping changes.
+
+Deliberate deviations are not allowed to hide. `postgres_parity.rs` fails both
+when an undocumented difference appears **and** when a documented one silently
+disappears, so the list stays honest in both directions.
 
 ## Conventions
 
@@ -53,6 +71,10 @@ they leave nothing behind and never touch a developer's `forgedb.db`.
 **Real contention, not mocked.** The busy-timeout test opens a second
 independent `Database` handle and holds a write transaction open, rather than
 simulating the condition.
+
+**Grammar tested without a server.** `parse_query` takes key/value pairs, so
+`forgedb-sql/tests/grammar.rs` exercises the whole grammar — including SQL
+generation — without binding a port.
 
 **Panics are allowed only in tests**, through a narrow commented `#[allow]`
 (ADR-0003). A crate-level allowance in library code is a review failure.

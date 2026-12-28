@@ -16,10 +16,22 @@ Status values:
 
 ## Current state
 
-As of Chunk B, ForgeDB has a persistent embedded database, schema migrations,
-and a two-operation data API. There is still **no authentication and no
-row-level security**: any caller can read and write any user table, which is why
-ForgeDB binds loopback by default.
+As of Chunk C, ForgeDB has a persistent embedded database, schema migrations,
+full CRUD over a PostgREST-shaped query grammar, and a PostgreSQL-facing type
+mapping verified against a real PostgreSQL instance.
+
+There is still **no authentication and no row-level security**: any caller can
+read and write any user table, which is why ForgeDB binds loopback by default.
+
+### Reference evidence
+
+Type renderings are checked against **PostgreSQL 17.12**, captured by
+`scripts/capture-postgres-fixtures.sh` into
+`crates/forgedb-sql/tests/fixtures/postgres_types.json` and asserted by
+`crates/forgedb-sql/tests/postgres_parity.rs`. The fixture records the server
+version, so every claim below traces to a specific build. ForgeDB matches
+PostgreSQL on **every captured case**; the one deviation is jsonb key ordering,
+listed under known differences.
 
 ## Operational surface
 
@@ -34,28 +46,55 @@ ForgeDB binds loopback by default.
 
 ## REST data API
 
-| Feature | Reference | Status | Test | Differences | Risk |
-|---|---|---|---|---|---|
-| `GET /rest/v1/{table}` returns rows as a JSON array | PostgREST returns a JSON array | **Partial** | `data.rs::a_row_written_over_http_can_be_read_back_over_http` | No filters, `select=`, `order=`, pagination. Hard cap of 1000 rows. | correctness |
-| Empty table returns `[]`, not 404 | matches PostgREST | Supported | `data.rs::an_empty_table_returns_an_empty_array` | — | none |
-| `POST /rest/v1/{table}` inserts one row, 201 | PostgREST returns 201 | **Partial** | `data.rs::a_row_written_over_http_can_be_read_back_over_http` | Single row only; no bulk insert; `Prefer` ignored | correctness |
-| Unknown table returns 404 + structured error | PostgREST returns 404 | Supported | `data.rs::unknown_table_is_404_with_a_structured_error` | Codes are ForgeDB's own, not SQLSTATE | none |
-| Unknown column returns 400 | PostgREST returns 400 | Supported | `data.rs::unknown_column_is_rejected` | Code differs from PostgREST's | none |
-| Constraint violation returns 409 | PostgREST returns 409 | Supported | `data.rs::constraint_violation_is_409_without_leaking_driver_text` | Driver text is not echoed | disclosure |
-| Error body is `{code, message, details, hint}` | PostgREST's shape | **Partial** | `data.rs::unknown_table_is_404_with_a_structured_error` | Shape matches; values do not | migration |
-| Internal tables unreachable via the data API | n/a | Supported | `data.rs::internal_tables_are_not_reachable` | `_forgedb_*` hidden | security |
-| Engine catalogue unreachable | n/a | Supported | `data.rs::sqlite_internal_tables_are_not_reachable` | `sqlite_*` hidden | security |
-| Identifier injection rejected | n/a | Supported | `data.rs::injection_through_the_table_name_is_rejected` | Validated against live schema | security |
-| Value injection stored as data | n/a | Supported | `data.rs::injection_through_a_value_is_stored_as_data` | All values bound | security |
-| Nested JSON rejected, not stringified | PostgREST stores it in a json column | **Unsupported** | `data.rs::nested_values_are_rejected_rather_than_stringified` | Returns 400; JSON columns are planned | correctness |
-| Bulk insert | PostgREST accepts an array | **Unsupported** | `data.rs::non_object_and_empty_bodies_are_rejected` | Returns 400 rather than inserting the first element | correctness |
+### Methods
 
-Still **Planned**: `PATCH`, `DELETE`, the filter grammar (`eq`, `neq`, `gt`,
-`gte`, `lt`, `lte`, `like`, `ilike`, `in`, `is`), `select=`, `order=`, `limit=`,
-`offset=`, and `Prefer: return=representation`.
+| Feature | Reference | Status | Test | Differences |
+|---|---|---|---|---|
+| `GET /rest/v1/{table}` | PostgREST | Supported | `query.rs::equality_and_inequality_filter_rows` | Capped at 1000 rows |
+| `POST /rest/v1/{table}` → 201 | PostgREST | **Partial** | `data.rs::a_row_written_over_http_can_be_read_back_over_http` | Single row; no bulk insert, no upsert |
+| `PATCH /rest/v1/{table}` → 204 | PostgREST | **Partial** | `query.rs::patch_updates_only_matching_rows` | A filter is required |
+| `DELETE /rest/v1/{table}` → 204 | PostgREST | **Partial** | `query.rs::delete_removes_only_matching_rows` | A filter is required |
+| Other methods → 405 + `Allow` | PostgREST | Supported | `query.rs::an_unsupported_method_reports_what_is_allowed` | — |
+| Mutation matching no rows is not an error | PostgREST | Supported | `query.rs::a_mutation_that_matches_nothing_is_not_an_error` | — |
 
-Nested boolean `and`/`or` grammar is explicitly deferred until the flat grammar
-is tested, per the specification.
+### Query operators
+
+All tested by `crates/forgedb-sql/tests/grammar.rs` and
+`crates/forgedb-rest/tests/query.rs`.
+
+| Operator | Status | Notes |
+|---|---|---|
+| `eq`, `neq`, `gt`, `gte`, `lt`, `lte` | Supported | `neq` does not match NULL, as in SQL and PostgREST |
+| `like` | Supported | Case-sensitive; `PRAGMA case_sensitive_like` ([ADR-0010](DECISIONS.md)) |
+| `ilike` | Supported | ASCII case-insensitive |
+| `in` | Supported | Quoted elements may contain commas; `in.()` rejected |
+| `is` | Supported | `null`, `not.null`, `true`, `false` |
+| `not`, `or`, `and`, nesting | **Planned** | Deferred until the flat grammar is proven |
+| `fts`, `plfts`, `cs`, `cd`, `ov` | **Unsupported** | No full-text or range operators |
+
+| Parameter | Status | Differences |
+|---|---|---|
+| `select=` | **Partial** | Column lists only; renaming (`alias:col`) and embedding rejected |
+| `order=` | Supported | `.asc`, `.desc`, `.nullsfirst`, `.nullslast` |
+| `limit=`, `offset=` | **Partial** | `limit` capped at 1000; no `Content-Range` header |
+| `Prefer: return=` | Supported | `minimal` (default) and `representation`, via SQL `RETURNING` |
+| `Prefer: count=exact` | **Planned** | |
+| `Prefer: resolution=merge-duplicates` | **Planned** | No upsert |
+
+### Behaviour
+
+| Feature | Status | Test |
+|---|---|---|
+| Filters combine with AND | Supported | `query.rs::filters_combine_with_and` |
+| Operands validated against column type | Supported | `grammar.rs::filter_operands_are_validated_against_the_column_type` |
+| `select=` preserves requested column order | Supported | `query.rs::select_returns_only_the_requested_columns_in_order` |
+| Unqualified select uses schema column order | Supported | `grammar.rs::select_projects_named_columns_in_order` |
+| Every value is bound, never formatted | Supported | `grammar.rs::generated_sql_binds_every_value` |
+| Identifier injection rejected | Supported | `data.rs::injection_through_the_table_name_is_rejected` |
+| Value injection stored as data | Supported | `query.rs::values_are_still_bound_under_the_new_grammar` |
+| Internal and engine tables unreachable | Supported | `data.rs::internal_tables_are_not_reachable` |
+| Grammar errors carry actionable codes | Supported | `query.rs::bad_grammar_is_reported_with_an_actionable_code` |
+| Driver text never echoed to clients | Supported | `data.rs::constraint_violation_is_409_without_leaking_driver_text` |
 
 ## Embedded database
 
@@ -92,21 +131,48 @@ release.
 
 ## Type mapping
 
-Only the **storage-class** mapping exists: JSON string to TEXT, JSON number to
-INTEGER or REAL, JSON boolean to INTEGER 0/1, JSON null to NULL, BLOB to a
-hex-tagged object.
+Verified against PostgreSQL 17.12. "Matches PostgreSQL" means ForgeDB's JSON
+output is byte-identical to `to_json()` on the same input, which is what
+PostgREST returns.
 
-| Feature | Status | Test | Notes |
+| Type | Status | Matches PostgreSQL | Test |
 |---|---|---|---|
-| Scalars map to storage classes | Supported | `forgedb-rest/src/json.rs::tests::scalars_round_trip` | |
-| Numbers above `i64::MAX` rejected | Supported | `json.rs::tests::oversized_numbers_are_rejected` | Not stored as a lossy float |
-| Non-finite reals render as null | Supported | `json.rs::tests::non_finite_reals_render_as_null` | JSON has no NaN or infinity |
-| BLOB renders as a tagged object | Supported | `json.rs::tests::blobs_render_as_tagged_objects` | Not a bare string |
-| UUID, BOOLEAN, JSON/JSONB, TIMESTAMP, BIGINT, BYTEA, identity | **Planned** | — | The specification's mapping table is provisional and unvalidated against PostgreSQL |
+| `UUID` | Supported | yes, all 4 input forms | `postgres_parity.rs::uuid_canonicalisation_matches_postgresql_exactly` |
+| `BOOLEAN` | Supported | yes | `types.rs::booleans_store_as_integers_and_render_as_json_booleans` |
+| `TIMESTAMP`, `TIMESTAMPTZ` | Supported | yes, all 8 cases | `postgres_parity.rs::timestamp_rendering_matches_postgresql_exactly` |
+| `DATE` | Supported | yes | `types.rs::dates_validate_month_length_and_leap_years` |
+| `BYTEA`, `BLOB` | Supported | yes, incl. empty | `postgres_parity.rs::bytea_rendering_matches_postgresql_exactly` |
+| `SMALLINT`…`BIGSERIAL` | Supported | yes, incl. i64 bounds | `types.rs::integers_reject_lossy_and_wrong_shaped_input` |
+| `TEXT`, `VARCHAR`, `CHAR` | Supported | yes | `types.rs::text_columns_do_not_accept_other_json_types` |
+| `REAL`, `DOUBLE PRECISION` | Supported | — | `types.rs::declared_types_map_to_logical_types` |
+| `JSON` | Supported | yes, incl. key order | `postgres_parity.rs::json_key_ordering_matches_postgresqls_json_type` |
+| `JSONB` | **Partial** | value yes, key order no | `postgres_parity.rs::jsonb_key_ordering_is_the_one_documented_deviation` |
+| `NUMERIC`, `DECIMAL`, `MONEY` | **Unsupported** | — | `query.rs::an_unsupported_declared_type_is_reported_not_guessed` |
+| Arrays, `INET`, enums, ranges, custom types | **Unsupported** | — | same |
+| Undeclared columns | **Unsupported** | — | `types.rs::unmapped_types_are_rejected_not_guessed` |
 
-SQLite does not enforce declared types — a `TEXT` column accepts an integer.
-Validating that is ForgeDB's job and is the reason the type-compatibility
-milestone exists.
+Unsupported types return **501 `unsupported_type`** naming the column, rather
+than passing values through. `?select=` of only the mappable columns is the
+documented workaround.
+
+### Validation
+
+SQLite does not enforce declared types, so ForgeDB does, on write — where the
+offending row can still be identified. A `UUID` column rejects `"nope"`; an
+integer column rejects `1.5`, `true`, `"42"` and values above `i64::MAX`; a
+`BOOLEAN` column rejects `1` and `"true"`.
+
+## Known differences
+
+| Difference | ForgeDB | PostgreSQL / PostgREST | Why |
+|---|---|---|---|
+| Unfiltered `PATCH`/`DELETE` | 400 `unfiltered_mutation` | applies to every row | Unrecoverable data loss with no auth in front ([ADR-0009](DECISIONS.md)) |
+| `jsonb` key order | the client's order | reordered by (length, bytes) | Reproducing it means rewriting a document the client sent, for no semantic gain |
+| `select=alias:col`, embedding | 400 | supported | Not implemented; rejected rather than misread as a column name |
+| Bulk insert | 400 | supported | Not implemented |
+| Read cap | 1000 rows | unbounded | Bounded memory per request |
+| Error `code` values | ForgeDB's own | PostgreSQL SQLSTATE | Shape matches; values do not |
+| `Content-Range` on paged reads | absent | present | Planned with `Prefer: count=exact` |
 
 ## Row-level security — all Planned
 

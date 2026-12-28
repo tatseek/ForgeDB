@@ -75,10 +75,37 @@ impl TestServer {
 
     /// Sends a request and returns the status and body.
     pub async fn request(&self, method: &str, path: &str, body: Option<&str>) -> (u16, String) {
+        let (status, body, _) = self.request_full(method, path, body, &[]).await;
+        (status, body)
+    }
+
+    /// Sends a request carrying extra headers.
+    pub async fn request_with(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&str>,
+        headers: &[(&str, &str)],
+    ) -> (u16, String) {
+        let (status, body, _) = self.request_full(method, path, body, headers).await;
+        (status, body)
+    }
+
+    /// Sends a request and returns status, body and the raw response head.
+    pub async fn request_full(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&str>,
+        headers: &[(&str, &str)],
+    ) -> (u16, String, String) {
         let mut request = format!(
             "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n",
             self.addr
         );
+        for (name, value) in headers {
+            request.push_str(&format!("{name}: {value}\r\n"));
+        }
         if let Some(body) = body {
             request.push_str("Content-Type: application/json\r\n");
             request.push_str(&format!("Content-Length: {}\r\n", body.len()));
@@ -110,26 +137,39 @@ impl TestServer {
             .expect("status code")
             .parse()
             .expect("numeric status");
-        let body = response
+        let (head, body) = response
             .split_once("\r\n\r\n")
-            .map(|(_, body)| body)
-            .unwrap_or("")
-            .to_owned();
-        (status, body)
+            .map_or(("", ""), |(head, body)| (head, body));
+        (status, body.to_owned(), head.to_owned())
     }
 
     /// Sends a GET and parses the body as JSON.
     pub async fn get_json(&self, path: &str) -> (u16, serde_json::Value) {
         let (status, body) = self.request("GET", path, None).await;
-        let parsed = serde_json::from_str(&body)
-            .unwrap_or_else(|error| panic!("body is not json ({error}): {body}"));
-        (status, parsed)
+        (status, json(&body))
     }
 
-    /// Sends a POST and parses the body as JSON when there is one.
+    /// Sends a POST and returns status and raw body.
     pub async fn post_json(&self, path: &str, body: serde_json::Value) -> (u16, String) {
         self.request("POST", path, Some(&body.to_string())).await
     }
+
+    /// Sends a request with a JSON body and extra headers.
+    pub async fn send_json(
+        &self,
+        method: &str,
+        path: &str,
+        body: serde_json::Value,
+        headers: &[(&str, &str)],
+    ) -> (u16, String) {
+        self.request_with(method, path, Some(&body.to_string()), headers)
+            .await
+    }
+}
+
+/// Parses a response body as JSON, failing loudly when it is not.
+pub fn json(body: &str) -> serde_json::Value {
+    serde_json::from_str(body).unwrap_or_else(|error| panic!("body is not json ({error}): {body}"))
 }
 
 impl Drop for TestServer {

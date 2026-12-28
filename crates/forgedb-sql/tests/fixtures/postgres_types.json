@@ -1,0 +1,163 @@
+{
+  "_comment": "Captured from a real PostgreSQL instance. Do not edit by hand.",
+  "_command": "./scripts/capture-postgres-fixtures.sh postgres:17-alpine",
+  "postgres_version": "17.12",
+  "image": "postgres:17-alpine",
+  "cases": [
+    {
+      "kind": "bigint",
+      "input": "-9223372036854775808",
+      "output": "-9223372036854775808"
+    },
+    {
+      "kind": "bigint",
+      "input": "42",
+      "output": "42"
+    },
+    {
+      "kind": "bigint",
+      "input": "9223372036854775807",
+      "output": "9223372036854775807"
+    },
+    {
+      "kind": "boolean",
+      "input": "0",
+      "output": "false"
+    },
+    {
+      "kind": "boolean",
+      "input": "1",
+      "output": "true"
+    },
+    {
+      "kind": "boolean",
+      "input": "f",
+      "output": "false"
+    },
+    {
+      "kind": "boolean",
+      "input": "false",
+      "output": "false"
+    },
+    {
+      "kind": "boolean",
+      "input": "t",
+      "output": "true"
+    },
+    {
+      "kind": "boolean",
+      "input": "true",
+      "output": "true"
+    },
+    {
+      "kind": "bytea",
+      "input": "\\x",
+      "output": "\"\\\\x\""
+    },
+    {
+      "kind": "bytea",
+      "input": "\\x00ff",
+      "output": "\"\\\\x00ff\""
+    },
+    {
+      "kind": "bytea",
+      "input": "\\xdeadbeef",
+      "output": "\"\\\\xdeadbeef\""
+    },
+    {
+      "kind": "date",
+      "input": "2000-02-29",
+      "output": "\"2000-02-29\""
+    },
+    {
+      "kind": "date",
+      "input": "2024-02-29",
+      "output": "\"2024-02-29\""
+    },
+    {
+      "kind": "date",
+      "input": "2026-12-28",
+      "output": "\"2026-12-28\""
+    },
+    {
+      "kind": "json",
+      "input": "{\"b\":[1,2],\"a\":\"x\"}",
+      "output": "{\"b\":[1,2],\"a\":\"x\"}"
+    },
+    {
+      "kind": "jsonb",
+      "input": "{\"b\":[1,2],\"a\":\"x\"}",
+      "output": "{\"a\": \"x\", \"b\": [1, 2]}"
+    },
+    {
+      "kind": "jsonb",
+      "input": "{\"z\":1,\"aa\":2,\"b\":3}",
+      "output": "{\"b\": 3, \"z\": 1, \"aa\": 2}"
+    },
+    {
+      "kind": "row_key_order",
+      "input": "z,a,m",
+      "output": "{\"z\":1,\"a\":2,\"m\":3}"
+    },
+    {
+      "kind": "timestamptz",
+      "input": "2026-01-01T00:30:00+01:00",
+      "output": "\"2025-12-31T23:30:00+00:00\""
+    },
+    {
+      "kind": "timestamptz",
+      "input": "2026-12-28 17:24:09+00",
+      "output": "\"2026-12-28T17:24:09+00:00\""
+    },
+    {
+      "kind": "timestamptz",
+      "input": "2026-12-28T12:24:09-05:00",
+      "output": "\"2026-12-28T17:24:09+00:00\""
+    },
+    {
+      "kind": "timestamptz",
+      "input": "2026-12-28T17:24:09.123456Z",
+      "output": "\"2026-12-28T17:24:09.123456+00:00\""
+    },
+    {
+      "kind": "timestamptz",
+      "input": "2026-12-28T17:24:09.5Z",
+      "output": "\"2026-12-28T17:24:09.5+00:00\""
+    },
+    {
+      "kind": "timestamptz",
+      "input": "2026-12-28T17:24:09Z",
+      "output": "\"2026-12-28T17:24:09+00:00\""
+    },
+    {
+      "kind": "timestamptz",
+      "input": "2026-12-28T22:54:09+05:30",
+      "output": "\"2026-12-28T17:24:09+00:00\""
+    },
+    {
+      "kind": "timestamptz",
+      "input": "2026-12-28T23:30:00-01:00",
+      "output": "\"2026-12-29T00:30:00+00:00\""
+    },
+    {
+      "kind": "uuid",
+      "input": "550E8400-E29B-41D4-A716-446655440000",
+      "output": "\"550e8400-e29b-41d4-a716-446655440000\""
+    },
+    {
+      "kind": "uuid",
+      "input": "550e8400-e29b-41d4-a716-446655440000",
+      "output": "\"550e8400-e29b-41d4-a716-446655440000\""
+    },
+    {
+      "kind": "uuid",
+      "input": "550e8400e29b41d4a716446655440000",
+      "output": "\"550e8400-e29b-41d4-a716-446655440000\""
+    },
+    {
+      "kind": "uuid",
+      "input": "{550e8400-e29b-41d4-a716-446655440000}",
+      "output": "\"550e8400-e29b-41d4-a716-446655440000\""
+    }
+  ]
+}

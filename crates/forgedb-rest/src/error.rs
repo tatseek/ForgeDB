@@ -14,6 +14,7 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use forgedb_db::DbError;
+use forgedb_sql::QueryError;
 use serde::{Deserialize, Serialize};
 
 /// The JSON body returned for every error response.
@@ -113,6 +114,43 @@ impl ApiError {
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         (self.status, Json(self.body)).into_response()
+    }
+}
+
+impl From<QueryError> for ApiError {
+    /// Maps grammar and type failures to 400-series responses.
+    ///
+    /// Every one of these is something the caller can fix, so the message says
+    /// what was wrong. The values echoed back are ones the caller supplied.
+    fn from(error: QueryError) -> Self {
+        let message = error.to_string();
+        match error {
+            QueryError::UnknownColumn { .. } => {
+                ApiError::new(StatusCode::BAD_REQUEST, "undefined_column", message)
+                    .with_hint("check the column name against the table")
+            }
+            QueryError::UnknownOperator { .. } => {
+                ApiError::new(StatusCode::BAD_REQUEST, "undefined_operator", message)
+                    .with_hint("supported: eq, neq, gt, gte, lt, lte, like, ilike, in, is")
+            }
+            QueryError::UnsupportedType { .. } => {
+                ApiError::new(StatusCode::NOT_IMPLEMENTED, "unsupported_type", message).with_hint(
+                    "declare a supported type, or select only the columns ForgeDB can map",
+                )
+            }
+            QueryError::TypeMismatch { .. } => {
+                ApiError::new(StatusCode::BAD_REQUEST, "invalid_value", message)
+            }
+            QueryError::UnfilteredMutation { .. } => {
+                ApiError::new(StatusCode::BAD_REQUEST, "unfiltered_mutation", message).with_hint(
+                    "add a filter such as ?id=eq.1; ForgeDB refuses whole-table mutations",
+                )
+            }
+            QueryError::LimitTooLarge { .. } => {
+                ApiError::new(StatusCode::BAD_REQUEST, "limit_too_large", message)
+            }
+            _ => ApiError::new(StatusCode::BAD_REQUEST, "invalid_query", message),
+        }
     }
 }
 

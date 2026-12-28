@@ -33,7 +33,7 @@ and persistence across restart; a request writes and reads a row from a
 persistent file; migrations tracked and checksummed; `DATABASE_DESIGN.md`
 written.
 
-### Chunk C — REST engine and type mapping
+### Chunk C — REST engine and type mapping ✅ complete
 
 Spec phases 3 and 5, merged. Query parameter parser, query AST, filtering,
 ordering, limit, offset, selection, CRUD, standardized errors, HTTP integration
@@ -43,9 +43,10 @@ Merged because the two are the same problem from different directions: what
 `?id=eq.<uuid>` means depends on how a UUID is stored and compared. The largest
 chunk.
 
-*Exit criteria:* documented REST subset working end to end with parameterized
-SQL; compatibility matrix populated with passing tests; `API_SPEC.md` error
-format specified.
+*Exit criteria, all met:* documented REST subset working end to end with
+parameterised SQL; compatibility matrix populated with passing tests;
+`API_SPEC.md` grammar and error format specified; type mapping verified against
+a real PostgreSQL instance with checked-in fixtures.
 
 ### Chunk D — Authentication and RLS
 

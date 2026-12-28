@@ -32,7 +32,7 @@ above. Cycles are prohibited.
 | `forgedb-auth` | Signup, login, password hashing, tokens, sessions | planned |
 | `forgedb-rls` | Policy representation, evaluation, enforcement | planned |
 | `forgedb-migrate` | Schema/data export, PostgreSQL translation, validation | planned |
-| `forgedb-sql` | Query AST, supported SQL subset, SQL generation | planned |
+| `forgedb-sql` | Query grammar, type mapping, SQL generation | exists |
 | `forgedb-db` | Database abstraction, connection lifecycle, SQLite adapter | exists |
 | `forgedb-core` | Configuration, errors, telemetry, shared domain types | exists |
 
@@ -43,8 +43,9 @@ Rules that hold regardless of milestone:
 
 - `forgedb-core` depends on no other ForgeDB crate, and on no HTTP or database
   types.
-- `forgedb-sql` must not depend on Axum request types. Query planning is
-  testable without constructing an HTTP request.
+- `forgedb-sql` must not depend on Axum request types, and does not: `parse_query`
+  takes a list of key/value pairs, so the whole grammar is tested without a
+  server (`crates/forgedb-sql/tests/grammar.rs`).
 - `forgedb-rest` depends on service interfaces, never on `rusqlite` directly.
 - `forgedb-cli` contains no business logic. A command handler wires arguments to
   a service call and reports the outcome.
@@ -61,13 +62,16 @@ TCP accept
   -> route match
   -> handler
        -> schema lookup          (identifier validation)
-       -> SQL with bound values
+       -> parse_query            (forgedb-sql: grammar + type checking)
+       -> build_*                (forgedb-sql: SQL with bound values)
        -> Database (spawn_blocking)
+       -> render                 (logical types -> JSON)
 ```
 
 **Planned** insertions, in order: token verification after the trace layer;
-request parsing into a query AST in place of the direct SQL build; policy
-enforcement between the AST and the database adapter.
+policy enforcement between the parsed query and the database adapter — the
+`Query` value is the natural place to attach policy predicates, which is part of
+why parsing and generation are separate steps.
 
 Every route is registered inside `forgedb_rest::server::router`. That is a single
 function on purpose: when authentication and policy enforcement become layers,
@@ -96,6 +100,7 @@ Each layer defines its own `thiserror` enum and converts at its boundary:
 ```
 forgedb_core::Error      config, telemetry, I/O
 forgedb_db::DbError      open, query, constraint, busy, migration
+forgedb_sql::QueryError  grammar, identifiers, type mismatches
 forgedb_rest::ServeError bind and serve failures
 forgedb_rest::ApiError   HTTP status + JSON body
 ```
@@ -178,5 +183,13 @@ read and write every user table.
 - **Writes serialised on one connection** instead of pooled: write throughput is
   bounded by a single connection, which SQLite requires anyway, and in exchange a
   ForgeDB write never fails because another ForgeDB write was in progress.
-- **A narrow data API** rather than a speculative one: the query engine will
-  extend these two routes rather than replace them (ADR-0006).
+- **A narrow data API** rather than a speculative one: the query engine extended
+  these routes rather than replacing them (ADR-0006).
+- **Parsing separated from generation**: more types to maintain, but the grammar
+  is testable without a database and generation without a request — and the
+  parsed `Query` is where RLS predicates will attach.
+- **Types enforced by ForgeDB, not the engine** (ADR-0007): work SQLite does not
+  ask for, done so that a PostgreSQL migration cannot fail on data ForgeDB
+  accepted.
+- **Two timestamp forms**, stored and rendered (ADR-0008): slightly more code,
+  in exchange for correct range filters *and* byte-identical output.
