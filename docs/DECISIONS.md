@@ -158,3 +158,147 @@ to `warn`, and `unsafe_code` to `forbid`. CI promotes warnings to errors with
 
 The allowance is scoped to test code and must be justified wherever it appears; a
 crate-level allowance in library code is a review failure.
+
+
+---
+
+## ADR-0004 — A purpose-built reader/writer pool, not a generic connection pool
+
+**Date:** 2026-12-28 · **Status:** Accepted
+
+### Context
+
+`rusqlite` is synchronous and single-connection. ForgeDB needs pooling and an
+async boundary. The obvious options were `r2d2` + `r2d2_sqlite` and
+`deadpool-sqlite`.
+
+Both were ruled out on a fact, not a preference: as of this date
+`r2d2_sqlite` 0.38 and `deadpool-sqlite` 0.15 **both require `rusqlite ^0.43`**,
+which does not resolve against the 0.44 selected in ADR-0002. Taking either one
+would mean pinning the driver a minor version back.
+
+### Decision
+
+`forgedb-db` implements its own pool, shaped to SQLite's concurrency model
+rather than to the generic one:
+
+- **One writer connection** behind a `tokio::sync::Mutex`. All ForgeDB writes
+  queue on it.
+- **A bounded set of reader connections**, created lazily up to
+  `database.max_readers`, handed out under a `Semaphore`.
+- Every call runs inside `tokio::task::spawn_blocking`. No `Connection` is ever
+  returned to a caller outside the crate.
+
+### Why serialise writes rather than pool them
+
+SQLite permits exactly one writer at a time. Several connections racing for the
+write lock produce `SQLITE_BUSY`, which then has to be retried. Serialising
+inside the process converts that contention into a queue, so a ForgeDB write
+never fails because another ForgeDB write was in progress. The busy timeout then
+only has to cover contention with processes *outside* ForgeDB — which is exactly
+what the test `an_external_write_lock_times_out_as_busy` exercises.
+
+The cost is that writes do not scale across cores. For SQLite they could not
+have anyway.
+
+### Consequences
+
+- The pool is ForgeDB's code to maintain. It is small — one mutex, one
+  semaphore, one lazily filled vector — and is covered by concurrency,
+  persistence and busy-timeout tests.
+- Both failure modes are handled: a reader lost to a panicking blocking task is
+  re-created on next use, and a writer lost the same way is reopened rather than
+  leaving the database permanently unwritable.
+- Reconsider if a pooling crate catches up to the current `rusqlite`, though by
+  then the writer-serialisation behaviour would still have to be rebuilt on top
+  of it.
+
+---
+
+## ADR-0005 — Migrations are forward-only, checksummed, and applied at startup
+
+**Date:** 2026-12-28 · **Status:** Accepted
+
+### Context
+
+Phase 2 requires schema migration tracking. Two questions needed answering: what
+identifies a migration, and when do migrations run.
+
+### Decision
+
+Migrations are `NNNN_description.sql` files in `database.migrations_path`,
+applied in version order, each inside its own transaction, and recorded in
+`_forgedb_migrations` with a SHA-256 checksum of its text.
+
+**Editing an applied migration is an error, not a warning.** If the recorded
+checksum does not match the file, startup fails with `MigrationDrift`. The
+alternative — logging and carrying on — leaves a schema on disk that the files
+no longer describe, which is the condition every later migration silently
+assumes away.
+
+Pending migrations are applied automatically when `forgedb start` runs.
+`--skip-migrations` opts out, and logs a warning when used.
+
+There is no `down` migration. Reversing a migration in SQLite often means
+rebuilding a table, and a `down` that is never exercised is not a rollback plan.
+
+### Alternatives considered
+
+- **Explicit `forgedb db migrate up` only.** Safer for production, worse for the
+  local-first workflow this release targets. The CLI command arrives in the CLI
+  milestone; automatic application can become opt-in then if operating
+  experience argues for it.
+- **Name-based identity instead of checksums.** Cheaper, but renaming a file
+  would then silently re-run it.
+
+### Consequences
+
+- A deployment cannot drift from its migration files without being told.
+- Internal tables use the `_forgedb_` prefix and are filtered out of schema
+  introspection, so they are unreachable through the data API. Tested.
+
+---
+
+## ADR-0006 — The data API slice is narrow and says so
+
+**Date:** 2026-12-28 · **Status:** Accepted
+
+### Context
+
+The milestone's acceptance test requires writing and reading a record over HTTP.
+That needs *some* data API, but the query engine is a later milestone and
+designing it now would be guesswork.
+
+### Decision
+
+Ship exactly two operations: `GET /rest/v1/{table}` returning every column of up
+to `READ_LIMIT` (1000) rows, and `POST /rest/v1/{table}` inserting one row from a
+flat JSON object. No filters, no `select=`, no ordering, no pagination, no
+`PATCH`, no `DELETE`, no bulk insert.
+
+Absent, not half-present: an unrecognised request shape is rejected with an
+actionable error rather than guessed at. A JSON array posted to the insert route
+returns 400 saying bulk insert is not supported, instead of inserting the first
+element.
+
+The 1000-row cap is a cap, not a page size. With no `limit`/`offset` there is no
+way to reach past it, so an unbounded read cannot exhaust memory; real pagination
+arrives with the query engine.
+
+### Security
+
+Identifiers cannot be bound as SQL parameters, so every table and column name is
+resolved against live schema introspection before it reaches a statement, then
+quoted with embedded quotes doubled. A name absent from the schema never reaches
+SQL. Values are always bound. Both paths are tested with injection payloads.
+
+**There is no authentication or row-level security yet**, so any caller can read
+and write any user table. This is why ForgeDB binds loopback by default, and it
+is stated in `README.md`, `SECURITY.md` and `COMPATIBILITY.md` rather than left
+to be discovered.
+
+### Consequences
+
+The query engine milestone extends these routes rather than replacing them. The
+JSON↔storage-class mapping in `forgedb-rest::json` is deliberately minimal and
+moves into the type-mapping layer when that exists.

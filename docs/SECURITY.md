@@ -14,6 +14,15 @@
 | Config errors name keys, never values | `Error::ConfigValue` | `config::tests::config_value_error_does_not_leak_the_value` |
 | Secrets not representable in the config file | `config` schema (`deny_unknown_fields`) | `config::tests::rejects_unknown_toml_keys` |
 | Unknown config keys rejected rather than ignored | `#[serde(deny_unknown_fields)]` | same |
+| Identifiers validated against the live schema before reaching SQL | `forgedb-db::schema` | `data.rs::injection_through_the_table_name_is_rejected` |
+| Identifiers quoted with embedded quotes doubled | `Table::quoted_name` | `schema.rs::tests::quoting_doubles_embedded_quotes` |
+| All user values bound as SQL parameters | `forgedb-db::database` | `data.rs::injection_through_a_value_is_stored_as_data` |
+| ForgeDB's own tables unreachable via the data API | `_forgedb_` filter in `Schema::read` | `data.rs::internal_tables_are_not_reachable` |
+| SQLite's catalogue unreachable via the data API | `sqlite_%` filter in `Schema::read` | `data.rs::sqlite_internal_tables_are_not_reachable` |
+| Driver messages not echoed to clients | `ApiError::from(DbError)` | `data.rs::constraint_violation_is_409_without_leaking_driver_text` |
+| Database path not disclosed by health | `health::health` | `health.rs::health_does_not_disclose_the_database_path` |
+| Reads bounded so one request cannot exhaust memory | `data::READ_LIMIT` | — hard cap of 1000 rows |
+| Applied migrations are immutable | checksum in `_forgedb_migrations` | `migrations.rs::editing_an_applied_migration_is_rejected` |
 
 ## Secret handling
 
@@ -24,11 +33,14 @@ into a log line, an error message or a startup banner.
 
 Connection strings will never be printed, including on failure.
 
-## Not implemented
+## Not implemented — read this before exposing ForgeDB
 
-Authentication, row-level security, rate limiting, identifier validation and
-parameterized query construction do not exist yet. Nothing in this repository
-should be read as providing them.
+**There is no authentication and no row-level security.** Any caller that can
+reach the port can read and write every user table through `/rest/v1/{table}`.
+ForgeDB binds loopback by default and must not be placed on a network it does
+not trust.
+
+Rate limiting is also absent.
 
 When they land, these rules apply and are non-negotiable:
 

@@ -10,7 +10,9 @@ use tokio::net::TcpListener;
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::trace::TraceLayer;
 
-use crate::health::{HealthState, health};
+use crate::data;
+use crate::health::health;
+use crate::state::AppState;
 
 /// Errors raised while binding or serving.
 #[derive(Debug, thiserror::Error)]
@@ -38,10 +40,11 @@ pub enum ServeError {
 /// Every route must be reachable only through this function, so that
 /// cross-cutting layers — body limits now, authentication and policy
 /// enforcement later — cannot be bypassed by an alternate entry point.
-pub fn router(config: &ServerConfig) -> Router {
+pub fn router(config: &ServerConfig, state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
-        .with_state(HealthState::new())
+        .route("/rest/v1/{table}", get(data::select).post(data::insert))
+        .with_state(state)
         .layer(RequestBodyLimitLayer::new(config.max_body_bytes))
         .layer(TraceLayer::new_for_http())
 }
@@ -59,14 +62,14 @@ impl Server {
     ///
     /// Binding separately from serving lets callers report the real port — which
     /// matters when the config requests port 0 — before traffic starts.
-    pub async fn bind(config: &ServerConfig) -> Result<Self, ServeError> {
+    pub async fn bind(config: &ServerConfig, state: AppState) -> Result<Self, ServeError> {
         let addr = SocketAddr::new(config.host, config.port);
         let listener = TcpListener::bind(addr)
             .await
             .map_err(|source| ServeError::Bind { addr, source })?;
         Ok(Self {
             listener,
-            router: router(config),
+            router: router(config, state),
             shutdown_grace: Duration::from_secs(config.shutdown_grace_seconds),
         })
     }

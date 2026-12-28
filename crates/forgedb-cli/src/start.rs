@@ -2,7 +2,8 @@
 
 use clap::Args;
 use forgedb_core::config::Config;
-use forgedb_rest::Server;
+use forgedb_db::Database;
+use forgedb_rest::{AppState, Server};
 
 use crate::shutdown;
 
@@ -16,9 +17,13 @@ pub struct StartArgs {
     /// Override the configured port. Use 0 to let the OS choose.
     #[arg(long)]
     port: Option<u16>,
+
+    /// Start without applying pending migrations.
+    #[arg(long)]
+    skip_migrations: bool,
 }
 
-/// Binds the HTTP listener and serves until a shutdown signal arrives.
+/// Opens the database, applies migrations, then serves until shutdown.
 pub async fn run(mut config: Config, args: StartArgs) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(host) = args.host {
         config.server.host = host;
@@ -29,13 +34,35 @@ pub async fn run(mut config: Config, args: StartArgs) -> Result<(), Box<dyn std:
     // Flags bypass the loader, so re-check before binding.
     config.validate()?;
 
-    let server = Server::bind(&config.server).await?;
+    let db = Database::open(&config.database).await?;
+    tracing::info!(path = %config.database.path.display(), "database opened");
+
+    if args.skip_migrations {
+        tracing::warn!("skipping migrations at operator request");
+    } else {
+        let report = db
+            .migrate_from_dir(&config.database.migrations_path)
+            .await?;
+        if report.changed() {
+            println!("Applied {} migration(s).", report.applied.len());
+        }
+        tracing::info!(
+            applied = report.applied.len(),
+            already_applied = report.already_applied,
+            "migrations up to date",
+        );
+    }
+
+    let state = AppState::new(db.clone());
+    let server = Server::bind(&config.server, state).await?;
     let addr = server.local_addr()?;
     tracing::info!(%addr, "forgedb listening");
     // Printed as well as logged: a JSON log line is not a friendly startup message.
     println!("ForgeDB listening on http://{addr}  (health: http://{addr}/health)");
 
-    server.run(shutdown::signal()).await?;
+    let outcome = server.run(shutdown::signal()).await;
+    db.close().await;
+    outcome?;
     tracing::info!("forgedb stopped");
     Ok(())
 }

@@ -33,7 +33,7 @@ above. Cycles are prohibited.
 | `forgedb-rls` | Policy representation, evaluation, enforcement | planned |
 | `forgedb-migrate` | Schema/data export, PostgreSQL translation, validation | planned |
 | `forgedb-sql` | Query AST, supported SQL subset, SQL generation | planned |
-| `forgedb-db` | Database abstraction, connection lifecycle, SQLite adapter | planned |
+| `forgedb-db` | Database abstraction, connection lifecycle, SQLite adapter | exists |
 | `forgedb-core` | Configuration, errors, telemetry, shared domain types | exists |
 
 Only the crates with working functionality exist in the workspace. Empty
@@ -60,26 +60,34 @@ TCP accept
   -> TraceLayer                 (structured span; never records bodies)
   -> route match
   -> handler
+       -> schema lookup          (identifier validation)
+       -> SQL with bound values
+       -> Database (spawn_blocking)
 ```
 
 **Planned** insertions, in order: token verification after the trace layer;
-request parsing into a query AST; policy enforcement between the AST and the
-database adapter.
+request parsing into a query AST in place of the direct SQL build; policy
+enforcement between the AST and the database adapter.
 
 Every route is registered inside `forgedb_rest::server::router`. That is a single
 function on purpose: when authentication and policy enforcement become layers,
 there must be no second place where a route can be added that skips them.
 
-## Database adapter boundary — planned
+## Database adapter boundary
 
-`forgedb-db` will expose an interface in terms of a stable, driver-neutral row
-representation. Nothing above it sees `rusqlite` types.
+`forgedb-db` exposes `Value`, `Row` and `Rows`. Nothing above it sees a
+`rusqlite` type.
 
-The adapter chosen in [ADR-0002](DECISIONS.md) is synchronous, so the adapter
-owns a connection pool and performs every call inside
-`tokio::task::spawn_blocking`. The boundary must make the blocking call
-unreachable from outside: a caller that can obtain a raw `Connection` can block
-the async runtime.
+The driver is synchronous ([ADR-0002](DECISIONS.md)), so every call runs inside
+`tokio::task::spawn_blocking` and no `Connection` escapes the crate:
+`with_reader` and `with_writer` are crate-private, and `Transaction` borrows the
+driver transaction so a closure cannot retain or commit it. This is enforced by
+visibility rather than convention — a caller holding a `Connection` could block a
+runtime worker, and review discipline elsewhere would not prevent it.
+
+The pool is purpose-built rather than generic: one writer connection behind a
+mutex, a lazily filled set of readers behind a semaphore
+([ADR-0004](DECISIONS.md)). Full detail in [DATABASE_DESIGN.md](DATABASE_DESIGN.md).
 
 ## Error propagation
 
@@ -87,12 +95,19 @@ Each layer defines its own `thiserror` enum and converts at its boundary:
 
 ```
 forgedb_core::Error      config, telemetry, I/O
+forgedb_db::DbError      open, query, constraint, busy, migration
 forgedb_rest::ServeError bind and serve failures
-         (planned) ApiError -> HTTP status + JSON body
+forgedb_rest::ApiError   HTTP status + JSON body
 ```
 
-Error *types* are internal. The HTTP error *format* is a public contract and will
-be specified in `API_SPEC.md` before any route can return a non-trivial error.
+Error *types* are internal; the HTTP error *format* is a public contract,
+specified in [API_SPEC.md](API_SPEC.md).
+
+`DbError` classifies driver failures by SQLite error *code*, never message text,
+so a driver upgrade cannot silently reclassify them. `ApiError::from(DbError)`
+then maps only the categories a caller can act on — constraint, busy —
+and turns everything else into a logged 500, so an internal message cannot leak
+through the conversion by default.
 
 Two rules apply to every error type:
 
@@ -137,8 +152,20 @@ Implemented today:
 - Config errors name keys, never values.
 - Secrets are not representable in the config file schema.
 
-Planned, and not to be described as working until tested: authentication, RLS,
-rate limiting, identifier validation, parameterized query construction.
+- Identifiers are validated against live schema introspection before reaching
+  SQL, then quoted with embedded quotes doubled. `quoted_name()` exists only on
+  values obtained from a schema lookup, so the unvalidated path is hard to write
+  by accident.
+- All user-supplied values are bound as SQL parameters.
+- ForgeDB's own tables (`_forgedb_*`) and SQLite's catalogue (`sqlite_*`) are
+  filtered out at the single source of schema truth, so every consumer inherits
+  the exclusion.
+- Driver messages are never returned to clients.
+- Reads are capped, so one request cannot exhaust memory.
+
+Planned, and not to be described as working until tested: **authentication,
+RLS** and rate limiting. Until they exist, any caller that can reach the port can
+read and write every user table.
 
 ## Trade-offs
 
@@ -148,3 +175,8 @@ rate limiting, identifier validation, parameterized query construction.
   but an explicit and documentable set of variables (ADR-0001).
 - **Crates created on demand** rather than scaffolding all eight up front: the
   dependency graph stays honest about what exists.
+- **Writes serialised on one connection** instead of pooled: write throughput is
+  bounded by a single connection, which SQLite requires anyway, and in exchange a
+  ForgeDB write never fails because another ForgeDB write was in progress.
+- **A narrow data API** rather than a speculative one: the query engine will
+  extend these two routes rather than replace them (ADR-0006).

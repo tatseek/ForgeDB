@@ -47,3 +47,15 @@ consequences.
 Never quote a benchmark, test result or compatibility claim that did not come
 from a command you ran. Numbers carry hardware, OS, Rust version, build profile,
 dataset size and the exact command.
+
+## Database layer rules
+
+- Never return a `rusqlite::Connection` from `forgedb-db`. Every call goes
+  through `with_reader` or `with_writer`, which run inside `spawn_blocking`. A
+  caller holding a connection can block a runtime worker thread.
+- Classify driver errors by SQLite error *code*, never by message text.
+- Resolve every table and column name against `Schema` before it reaches SQL,
+  then quote it. `quoted_name()` exists only on values obtained from a schema
+  lookup — keep it that way.
+- Add new internal tables with the `_forgedb_` prefix so schema introspection
+  hides them from the data API.

@@ -8,9 +8,13 @@ A lightweight, self-hostable backend in Rust: a deliberately small subset of
 Supabase-like capabilities over an embedded SQLite database, with a documented
 and validated path to PostgreSQL.
 
-> **Experimental — pre-release.** Today ForgeDB starts a configurable HTTP
-> server with a health endpoint. There is no data API, no authentication, no
-> row-level security and no migration tooling yet. See
+> **Experimental — pre-release.** Today ForgeDB runs a persistent embedded
+> SQLite database with schema migrations and a two-operation data API: read a
+> table, insert a row.
+>
+> **There is no authentication and no row-level security.** Any caller that can
+> reach the port can read and write any table. ForgeDB binds loopback by default
+> for this reason; do not expose it. See
 > [`docs/ROADMAP.md`](docs/ROADMAP.md) for what is being built and
 > [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md) for what is actually proven
 > to work.
@@ -42,6 +46,46 @@ $ curl -s http://127.0.0.1:8137/health
 
 `Ctrl-C` shuts down gracefully, draining in-flight requests.
 
+## A first table
+
+Create a migration, then start the server — pending migrations are applied at
+startup.
+
+```bash
+mkdir -p migrations
+cat > migrations/0001_create_notes.sql <<'SQL'
+CREATE TABLE notes (
+    id         INTEGER PRIMARY KEY,
+    title      TEXT NOT NULL UNIQUE,
+    body       TEXT,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+SQL
+
+cargo run -p forgedb-cli -- start
+```
+
+```console
+$ curl -s -X POST http://127.0.0.1:8080/rest/v1/notes \
+    -H 'Content-Type: application/json' \
+    -d '{"title":"first","body":"hello"}'
+
+$ curl -s http://127.0.0.1:8080/rest/v1/notes
+[{"id":1,"title":"first","body":"hello","created_at":"2026-12-28T17:24:09Z"}]
+```
+
+The row is in `forgedb.db` and survives a restart.
+
+Migrations are forward-only and checksummed: editing one that has already been
+applied fails startup rather than leaving the schema and the files disagreeing.
+
+### What the data API does not do yet
+
+No filters, no `select=`, no ordering, no pagination, no `PATCH` or `DELETE`, no
+bulk insert. Reads are capped at 1000 rows. These are absent rather than
+half-working: an unsupported request shape returns an actionable error instead of
+being guessed at. See [`docs/API_SPEC.md`](docs/API_SPEC.md).
+
 ## Configuration
 
 Optional `forgedb.toml` in the working directory; see the commented example at
@@ -54,6 +98,9 @@ the repository root. Precedence is defaults < file < environment.
 | `server.max_body_bytes` | `FORGEDB_SERVER_MAX_BODY_BYTES` | `1048576` |
 | `server.shutdown_grace_seconds` | `FORGEDB_SERVER_SHUTDOWN_GRACE_SECONDS` | `10` |
 | `database.path` | `FORGEDB_DATABASE_PATH` | `forgedb.db` |
+| `database.migrations_path` | `FORGEDB_DATABASE_MIGRATIONS_PATH` | `migrations` |
+| `database.busy_timeout_ms` | `FORGEDB_DATABASE_BUSY_TIMEOUT_MS` | `5000` |
+| `database.max_readers` | `FORGEDB_DATABASE_MAX_READERS` | `4` |
 | `log.filter` | `FORGEDB_LOG_FILTER` | `info` |
 | `log.json` | `FORGEDB_LOG_JSON` | `false` |
 
@@ -74,6 +121,7 @@ cargo test --workspace
 
 ```
 crates/forgedb-core/   configuration, errors, telemetry
+crates/forgedb-db/     connection pool, transactions, migrations, schema
 crates/forgedb-rest/   routes, request parsing, response formatting
 crates/forgedb-cli/    the `forgedb` binary
 docs/                  architecture, compatibility, API, security, decisions
@@ -89,6 +137,7 @@ the dependency rules.
 | Document | Contents |
 |---|---|
 | [ARCHITECTURE.md](docs/ARCHITECTURE.md) | Components, dependency direction, request lifecycle, boundaries |
+| [DATABASE_DESIGN.md](docs/DATABASE_DESIGN.md) | Engine, pooling, transactions, migrations, type handling |
 | [COMPATIBILITY.md](docs/COMPATIBILITY.md) | What is proven to work, and known engine limitations |
 | [API_SPEC.md](docs/API_SPEC.md) | Endpoint contracts |
 | [SECURITY.md](docs/SECURITY.md) | Implemented controls and what is not yet implemented |

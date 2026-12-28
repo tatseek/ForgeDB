@@ -17,14 +17,21 @@ CI runs all three on Linux and Windows, plus a release build.
 
 | Layer | Location | Count | What it covers |
 |---|---|---|---|
-| Unit | `crates/forgedb-core/src/config.rs` | 8 | Defaults, TOML parsing, unknown-key rejection, env override precedence, malformed values, validation, secret non-disclosure |
-| Integration | `crates/forgedb-rest/tests/health.rs` | 4 | Health body and status, 404 routing, graceful shutdown, body-size limit |
+| Unit | `forgedb-core/src/config.rs` | 10 | Defaults, TOML parsing, unknown-key rejection, env override precedence, malformed values, validation, secret non-disclosure |
+| Unit | `forgedb-db/src/{schema,migrate}.rs` | 3 | Identifier quoting, checksum stability, missing migration directory |
+| Unit | `forgedb-rest/src/json.rs` | 5 | Storage-class mapping, oversized numbers, non-finite reals, blob rendering, nested-value rejection |
+| Integration | `forgedb-db/tests/database.rs` | 11 | CRUD, all storage classes, constraints, foreign keys, commit/rollback, concurrent writers and readers, reopen persistence, malformed SQL, external write-lock timeout |
+| Integration | `forgedb-db/tests/migrations.rs` | 10 | Apply-once, ordering, drift rejection, failure rollback, directory loading, duplicate versions, bad file names, internal-table hiding, column metadata |
+| Integration | `forgedb-rest/tests/health.rs` | 5 | Health body and status, path non-disclosure, 404 routing, body-size limit, graceful shutdown |
+| Integration | `forgedb-rest/tests/data.rs` | 15 | Write-then-read over HTTP, empty tables, error shapes, internal-table lockout, identifier and value injection, constraint mapping, body validation |
 
-Total: 12 passing, 0 ignored.
+Total: 59 passing, 0 ignored.
 
-There are no compatibility, security, property or benchmark suites yet, because
-there is no REST, auth, RLS or migration functionality to exercise. Those arrive
-with the features they test, not before.
+Security-relevant behaviour is covered by named tests today — injection through
+identifiers and values, internal-table reachability, driver-message disclosure,
+database-path disclosure — but there is no dedicated security *suite* yet, and
+no compatibility, property or benchmark suites. Those arrive with the features
+they test, not before.
 
 ## Conventions
 
@@ -37,7 +44,15 @@ override tests never touch the process environment. Mutating it under
 `cargo test`'s thread pool is racy.
 
 **Minimal test dependencies.** The HTTP tests speak HTTP/1.1 over a `TcpStream`
-rather than pulling in a client stack to read two endpoints.
+rather than pulling in a client stack. `tests/common/mod.rs` provides a server
+bound to an ephemeral port with its own temporary database, torn down on drop.
+
+**Temporary databases.** Database tests run against a `tempfile::TempDir`, so
+they leave nothing behind and never touch a developer's `forgedb.db`.
+
+**Real contention, not mocked.** The busy-timeout test opens a second
+independent `Database` handle and holds a write transaction open, rather than
+simulating the condition.
 
 **Panics are allowed only in tests**, through a narrow commented `#[allow]`
 (ADR-0003). A crate-level allowance in library code is a review failure.

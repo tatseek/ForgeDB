@@ -1,0 +1,148 @@
+//! The HTTP error contract.
+//!
+//! The JSON error body is a public contract, documented in `docs/API_SPEC.md`.
+//! It follows PostgREST's `{code, message, details, hint}` shape so that client
+//! error handling written against PostgREST keeps working.
+//!
+//! Two rules govern everything here:
+//!
+//! 1. A message describes what the caller did wrong and what to do instead.
+//! 2. A message never contains a value the caller did not already send, never
+//!    a driver message verbatim, and never a file path.
+
+use axum::Json;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use forgedb_db::DbError;
+use serde::{Deserialize, Serialize};
+
+/// The JSON body returned for every error response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ErrorBody {
+    /// A stable, machine-readable identifier, e.g. `undefined_table`.
+    pub code: String,
+    /// A human-readable description of the failure.
+    pub message: String,
+    /// Extra context, when there is any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub details: Option<String>,
+    /// A suggested next step, when there is one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+}
+
+/// An error that can be rendered as an HTTP response.
+#[derive(Debug, Clone)]
+pub struct ApiError {
+    status: StatusCode,
+    body: ErrorBody,
+}
+
+impl ApiError {
+    /// Builds an error with a status, code and message.
+    pub fn new(status: StatusCode, code: &str, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            body: ErrorBody {
+                code: code.to_owned(),
+                message: message.into(),
+                details: None,
+                hint: None,
+            },
+        }
+    }
+
+    /// Attaches a hint describing what the caller should do instead.
+    pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
+        self.body.hint = Some(hint.into());
+        self
+    }
+
+    /// Attaches extra context.
+    pub fn with_details(mut self, details: impl Into<String>) -> Self {
+        self.body.details = Some(details.into());
+        self
+    }
+
+    /// The status this error renders as.
+    pub fn status(&self) -> StatusCode {
+        self.status
+    }
+
+    /// 404: the named table is not in the schema.
+    ///
+    /// The requested name is echoed back, which is safe because the caller
+    /// supplied it. The set of tables that *do* exist is not disclosed.
+    pub fn undefined_table(name: &str) -> Self {
+        Self::new(
+            StatusCode::NOT_FOUND,
+            "undefined_table",
+            format!("no table named `{name}`"),
+        )
+        .with_hint("check the table name, or apply the migration that creates it")
+    }
+
+    /// 400: a column in the request is not in the table.
+    pub fn undefined_column(table: &str, column: &str) -> Self {
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            "undefined_column",
+            format!("table `{table}` has no column `{column}`"),
+        )
+        .with_hint("remove the field, or add it to the table in a migration")
+    }
+
+    /// 400: the request body is not shaped the way the endpoint requires.
+    pub fn invalid_body(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, "invalid_body", message)
+    }
+
+    /// 500: an unexpected internal failure.
+    ///
+    /// The cause is logged, never returned: internal detail is not a client
+    /// concern and may describe the host.
+    pub fn internal() -> Self {
+        Self::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_error",
+            "the request could not be completed",
+        )
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.status, Json(self.body)).into_response()
+    }
+}
+
+impl From<DbError> for ApiError {
+    /// Maps database failures to HTTP responses.
+    ///
+    /// Only categories the caller can act on are distinguished. Everything else
+    /// becomes a 500 with the detail logged rather than returned, so that an
+    /// internal message can never leak through this conversion by default.
+    fn from(error: DbError) -> Self {
+        match &error {
+            DbError::Constraint { .. } => {
+                // The driver's message names the constraint, not row values.
+                ApiError::new(
+                    StatusCode::CONFLICT,
+                    "constraint_violation",
+                    "the row violates a constraint on this table",
+                )
+                .with_hint("check unique, foreign key and not-null constraints")
+            }
+            DbError::Busy => ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "database_busy",
+                "the database is locked by another writer",
+            )
+            .with_hint("retry shortly"),
+            other => {
+                tracing::error!(error = %other, "unhandled database error");
+                ApiError::internal()
+            }
+        }
+    }
+}

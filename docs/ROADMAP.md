@@ -18,7 +18,7 @@ graceful shutdown, CI, and the architecture, compatibility and decision records.
 *Exit criteria, all met:* clean build; health endpoint serving; crate boundaries
 documented; CI running fmt, clippy and tests; driver chosen on evidence.
 
-### Chunk B — Database layer and first vertical slice
+### Chunk B — Database layer and first vertical slice ✅ complete
 
 Spec phase 2 plus day 7. `forgedb-db`: open and configure (FK enforcement, WAL,
 busy timeout), parameterized execute and query, a driver-neutral row
@@ -28,9 +28,10 @@ writes and reads a real row.
 The central design problem is the `spawn_blocking` boundary around the
 synchronous driver ([ADR-0002](DECISIONS.md)).
 
-*Exit criteria:* tested adapter with CRUD, transactions, concurrency and
-persistence across restart; a request writes and reads a row from a persistent
-file.
+*Exit criteria, all met:* tested adapter with CRUD, transactions, concurrency
+and persistence across restart; a request writes and reads a row from a
+persistent file; migrations tracked and checksummed; `DATABASE_DESIGN.md`
+written.
 
 ### Chunk C — REST engine and type mapping
 

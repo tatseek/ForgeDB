@@ -15,6 +15,13 @@ shutdown_grace_seconds = 10
 
 [database]
 path = "forgedb.db"
+# Pending migrations here are applied at startup. See docs/DECISIONS.md ADR-0005.
+migrations_path = "migrations"
+# How long to wait for a writer outside ForgeDB. ForgeDB serialises its own
+# writes, so this does not govern internal contention.
+busy_timeout_ms = 5000
+# Concurrent readers. Writes always use one dedicated connection.
+max_readers = 4
 
 [log]
 # Overridden by RUST_LOG when that is set.

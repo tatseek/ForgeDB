@@ -52,6 +52,16 @@ pub struct ServerConfig {
 pub struct DatabaseConfig {
     /// Path to the embedded database file, relative to the project root.
     pub path: PathBuf,
+    /// Directory holding `NNNN_name.sql` migrations, relative to the project root.
+    pub migrations_path: PathBuf,
+    /// How long a statement waits for a competing writer before failing.
+    ///
+    /// SQLite permits one writer at a time. ForgeDB serialises its own writes,
+    /// so this governs contention with processes outside ForgeDB.
+    pub busy_timeout_ms: u64,
+    /// Maximum concurrent read connections. Writes always use a single
+    /// dedicated connection, so this bounds readers only.
+    pub max_readers: usize,
 }
 
 /// Logging settings.
@@ -79,6 +89,9 @@ impl Default for DatabaseConfig {
     fn default() -> Self {
         Self {
             path: PathBuf::from("forgedb.db"),
+            migrations_path: PathBuf::from("migrations"),
+            busy_timeout_ms: 5_000,
+            max_readers: 4,
         }
     }
 }
@@ -152,6 +165,19 @@ impl Config {
         if let Some(raw) = get("DATABASE_PATH") {
             self.database.path = PathBuf::from(raw);
         }
+        if let Some(raw) = get("DATABASE_MIGRATIONS_PATH") {
+            self.database.migrations_path = PathBuf::from(raw);
+        }
+        if let Some(raw) = get("DATABASE_BUSY_TIMEOUT_MS") {
+            self.database.busy_timeout_ms = raw.parse().map_err(|_| {
+                Error::config_value("database.busy_timeout_ms", "expected a millisecond count")
+            })?;
+        }
+        if let Some(raw) = get("DATABASE_MAX_READERS") {
+            self.database.max_readers = raw.parse().map_err(|_| {
+                Error::config_value("database.max_readers", "expected a connection count")
+            })?;
+        }
         if let Some(raw) = get("LOG_FILTER") {
             self.log.filter = raw;
         }
@@ -175,6 +201,12 @@ impl Config {
         }
         if self.database.path.as_os_str().is_empty() {
             return Err(Error::config_value("database.path", "must not be empty"));
+        }
+        if self.database.max_readers == 0 {
+            return Err(Error::config_value(
+                "database.max_readers",
+                "must be greater than 0",
+            ));
         }
         if self.log.filter.trim().is_empty() {
             return Err(Error::config_value("log.filter", "must not be empty"));
@@ -289,6 +321,28 @@ mod tests {
         let missing = Path::new("definitely-not-a-real-forgedb-config.toml");
         let config = Config::load(missing).expect("missing file is not an error");
         assert_eq!(config.server.port, ServerConfig::default().port);
+    }
+
+    #[test]
+    fn validate_rejects_zero_readers() {
+        let mut config = Config::default();
+        config.database.max_readers = 0;
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn database_env_overrides_apply() {
+        let mut config = Config::default();
+        config
+            .apply_env(env(&[
+                ("FORGEDB_DATABASE_PATH", "data/app.db"),
+                ("FORGEDB_DATABASE_MAX_READERS", "16"),
+                ("FORGEDB_DATABASE_BUSY_TIMEOUT_MS", "250"),
+            ]))
+            .expect("overrides apply");
+        assert_eq!(config.database.path, PathBuf::from("data/app.db"));
+        assert_eq!(config.database.max_readers, 16);
+        assert_eq!(config.database.busy_timeout_ms, 250);
     }
 
     #[test]

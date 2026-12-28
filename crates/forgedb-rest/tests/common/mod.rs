@@ -1,0 +1,141 @@
+//! Shared helpers for the HTTP integration tests.
+
+// Test assertions signal failure by panicking; the workspace-wide bans on
+// unwrap/expect/panic exist to protect request-handling paths, not tests.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, dead_code)]
+
+use std::net::{IpAddr, SocketAddr};
+
+use forgedb_core::config::{DatabaseConfig, ServerConfig};
+use forgedb_db::{Database, Migration};
+use forgedb_rest::{AppState, Server};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+/// A running server bound to an ephemeral port, with its own temporary database.
+pub struct TestServer {
+    pub addr: SocketAddr,
+    pub db: Database,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    _dir: tempfile::TempDir,
+}
+
+impl TestServer {
+    /// Starts a server with no tables.
+    pub async fn start() -> Self {
+        Self::start_with(ServerConfig {
+            host: IpAddr::from([127, 0, 0, 1]),
+            port: 0,
+            ..Default::default()
+        })
+        .await
+    }
+
+    /// Starts a server with a specific server configuration.
+    pub async fn start_with(server_config: ServerConfig) -> Self {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let db_config = DatabaseConfig {
+            path: dir.path().join("test.db"),
+            ..Default::default()
+        };
+        let db = Database::open(&db_config).await.expect("open database");
+
+        let server = Server::bind(&server_config, AppState::new(db.clone()))
+            .await
+            .expect("bind ephemeral port");
+        let addr = server.local_addr().expect("read bound address");
+
+        let (stop, rx) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(async move {
+            let _ = server
+                .run(async move {
+                    let _ = rx.await;
+                })
+                .await;
+        });
+
+        Self {
+            addr,
+            db,
+            stop: Some(stop),
+            _dir: dir,
+        }
+    }
+
+    /// Creates a table through a migration, as a real project would.
+    pub async fn migrate(&self, version: i64, name: &str, sql: &str) {
+        self.db
+            .migrate(vec![Migration {
+                version,
+                name: name.to_owned(),
+                sql: sql.to_owned(),
+            }])
+            .await
+            .expect("migration applies");
+    }
+
+    /// Sends a request and returns the status and body.
+    pub async fn request(&self, method: &str, path: &str, body: Option<&str>) -> (u16, String) {
+        let mut request = format!(
+            "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n",
+            self.addr
+        );
+        if let Some(body) = body {
+            request.push_str("Content-Type: application/json\r\n");
+            request.push_str(&format!("Content-Length: {}\r\n", body.len()));
+        }
+        request.push_str("\r\n");
+        if let Some(body) = body {
+            request.push_str(body);
+        }
+
+        let mut stream = tokio::net::TcpStream::connect(self.addr)
+            .await
+            .expect("connect");
+        stream
+            .write_all(request.as_bytes())
+            .await
+            .expect("write request");
+        let mut response = String::new();
+        stream
+            .read_to_string(&mut response)
+            .await
+            .expect("read response");
+
+        let status: u16 = response
+            .lines()
+            .next()
+            .expect("status line")
+            .split_whitespace()
+            .nth(1)
+            .expect("status code")
+            .parse()
+            .expect("numeric status");
+        let body = response
+            .split_once("\r\n\r\n")
+            .map(|(_, body)| body)
+            .unwrap_or("")
+            .to_owned();
+        (status, body)
+    }
+
+    /// Sends a GET and parses the body as JSON.
+    pub async fn get_json(&self, path: &str) -> (u16, serde_json::Value) {
+        let (status, body) = self.request("GET", path, None).await;
+        let parsed = serde_json::from_str(&body)
+            .unwrap_or_else(|error| panic!("body is not json ({error}): {body}"));
+        (status, parsed)
+    }
+
+    /// Sends a POST and parses the body as JSON when there is one.
+    pub async fn post_json(&self, path: &str, body: serde_json::Value) -> (u16, String) {
+        self.request("POST", path, Some(&body.to_string())).await
+    }
+}
+
+impl Drop for TestServer {
+    fn drop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+    }
+}

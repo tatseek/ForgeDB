@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 forgedb-core = { workspace = true }
+forgedb-db = { workspace = true }
 forgedb-rest = { workspace = true }
 clap = { workspace = true }
 tokio = { workspace = true }
