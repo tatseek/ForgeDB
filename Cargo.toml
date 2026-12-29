@@ -50,6 +50,20 @@ proptest = "1.12"
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 toml = "0.9"
 tower-http = { version = "0.6", features = ["trace", "limit", "cors"] }
+# TLS. `aws-lc-rs` rather than `ring`: ring's provider is deprecated for having
+# no post-quantum key exchange, and `prefer-post-quantum` turns that on by
+# default. It needs a C toolchain and CMake, which `rusqlite/bundled` already
+# half-required; see docs/DECISIONS.md ADR-0027.
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12", "logging", "prefer-post-quantum"] }
+rustls-pemfile = "2"
+rustls-pki-types = "1"
+# `tls-rustls-no-provider`: ForgeDB chooses its own provider explicitly rather
+# than depending on a process-global default being installed first.
+axum-server = { version = "0.9", features = ["tls-rustls-no-provider"] }
+tokio-postgres-rustls = "0.14"
+webpki-roots = "1"
+rcgen = "0.14"
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "tls12", "logging"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 

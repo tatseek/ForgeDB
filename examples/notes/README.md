@@ -94,5 +94,13 @@ entry a browser would never send, rather than leaving a policy that matches
 nothing. The access token goes in the `Authorization` header exactly as it does
 elsewhere; there is no cookie mode. See `docs/SECURITY.md`.
 
-There is no TLS. Everything here is loopback, which is where ForgeDB belongs
-until it is put behind a reverse proxy.
+Everything here is plain HTTP on loopback, which is where that is fine. For a
+port anything else can reach, give ForgeDB a certificate:
+
+```toml
+[server]
+tls_certificate_path = "cert.pem"
+tls_key_path         = "key.pem"
+```
+
+Both or neither — one alone will not start. See `docs/SECURITY.md`.

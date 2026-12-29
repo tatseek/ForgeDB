@@ -67,11 +67,51 @@
 | `reset` refuses a file ForgeDB did not create | `reset::identify` | `cli.rs::reset_refuses_a_file_forgedb_did_not_create` |
 | `reset` refuses without a terminal unless `--yes` | `reset::confirm` | `cli.rs::reset_refuses_without_a_terminal_and_changes_nothing` |
 | An acknowledged write survives a killed process | WAL + per-request commit | `cli.rs::a_killed_server_keeps_every_row_it_acknowledged` |
+| TLS is off until a certificate is configured | `forgedb_core::tls::paths` | `tls.rs::tls_is_off_until_a_certificate_is_configured` |
+| Half a TLS configuration will not start | `Config::validate`, `Server::bind` | `tls.rs::half_a_configuration_refuses_to_start` |
+| A mismatched, missing or malformed pair will not start | `rest::tls::server_config` | `tls.rs` (4 cases) |
+| No error ever carries key material | errors name paths only | `tls.rs::an_error_never_carries_the_key_itself` |
+| Cleartext is refused on the TLS port | one listener, one protocol | `tls.rs::plain_http_to_a_tls_port_is_refused_rather_than_served` |
+| A migration will not fall back to cleartext | `migrate::tls`; no `require` mode | `postgres.rs::tls_to_an_untrusted_server_fails_rather_than_falling_back` |
 | CORS sends no header until an origin is configured | `cors::layer` returns `None` | `cors.rs::cors_is_off_until_an_origin_is_configured` |
 | An unlisted origin is never granted access | `AllowOrigin::list`, never reflection | `cors.rs::an_origin_that_is_not_listed_gets_no_permission` |
 | A listed origin still passes every auth and policy check | CORS is a browser rule, not a gate | `cors.rs::an_allowed_origin_still_has_to_authenticate` |
 | `Access-Control-Allow-Credentials` is never sent | never set; [ADR-0026](DECISIONS.md) | `cors.rs::credentials_are_never_allowed` |
 | An origin a browser could never send refuses to start | `forgedb_core::cors::parse` | `cors.rs` (12 cases), `cors.rs::binding_refuses_a_policy_that_could_never_match` |
+
+## Transport security
+
+ForgeDB serves plain HTTP until it is given both
+`server.tls_certificate_path` and `server.tls_key_path`. Then it serves HTTPS
+on the same port, over TLS 1.2 or 1.3 — which is not a setting, because rustls
+does not implement the older versions.
+
+What is enforced rather than advised:
+
+- **Both files or neither.** One alone is refused by the config loader and
+  again by `Server::bind`. The failure this prevents is the silent one: a
+  server that starts, looks configured, and serves cleartext on a port the
+  operator believes is encrypted.
+- **Everything detectable is detected before the port is bound.** A missing
+  file, a file that is not PEM, the two swapped, or a key that does not belong
+  to its certificate — all refused at startup rather than at the first
+  handshake a client attempts.
+- **The key stays in its file.** ForgeDB reads it once and never logs, prints
+  or copies it, and no error carries file contents. On Unix a key readable by
+  anyone but its owner draws a warning.
+- **The cryptography is named, not ambient.** rustls can take its provider from
+  a process-global default; ForgeDB passes `aws-lc-rs` explicitly, with
+  post-quantum key exchange preferred.
+- **No client certificates, no HSTS, and HTTP/2 is not advertised.** The last
+  because nothing here tests it, and this project does not claim what it has
+  not demonstrated.
+
+The migration has its own transport. `forgedb migrate postgres --tls` encrypts
+*and verifies*; `--tls-root-certificate PATH` verifies against a private
+authority and implies `--tls`. There is no mode that encrypts without
+verifying, because that is the setting that looks secure and defends against
+nothing. The report's `Transport:` line states which of the two happened. See
+[ADR-0027](DECISIONS.md) and [ADR-0028](DECISIONS.md).
 
 ## Cross-origin access
 
@@ -159,7 +199,10 @@ does not trust. It has not been audited.
 
 Absent, and relevant to anyone considering otherwise:
 
-- No TLS. Put a reverse proxy in front of it, or do not expose it.
+- No certificate reloading and no expiry check. ForgeDB reads the certificate
+  once, at startup: a renewal needs a restart, and an expired certificate is
+  something a client notices before ForgeDB does.
+- No HTTP/2, no client certificates and no HSTS; see *Transport security*.
 - No CORS credentials mode and no wildcard subdomains. Cross-origin access is
   available, but only for origins listed verbatim, and never with cookies; see
   *Cross-origin access* above.
@@ -168,8 +211,8 @@ Absent, and relevant to anyone considering otherwise:
   (`RLS_DESIGN.md` lists the full set of omissions).
 - No audit log of who read or changed what.
 - No rate limiting on the data API.
-- No TLS to the migration target. `tokio-postgres` is used with `NoTls`, so
-  migrate over a trusted network or a local socket, not the open internet.
+- The migration is cleartext unless `--tls` is passed. The default suits a
+  loopback socket and nothing on a network.
 - The migration moves data, not access control. ForgeDB's accounts, sessions
   and RLS policies stay behind, and PostgreSQL's own row-level security is not
   configured for you: a migrated database is **unprotected** until you write

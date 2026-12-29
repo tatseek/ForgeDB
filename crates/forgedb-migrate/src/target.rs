@@ -11,6 +11,7 @@
 use tokio_postgres::{Client, NoTls};
 
 use crate::error::{MigrateError, Result};
+use crate::tls::{TargetTls, connector};
 
 /// A connected PostgreSQL target.
 pub struct Target {
@@ -31,24 +32,54 @@ impl std::fmt::Debug for Target {
 }
 
 impl Target {
-    /// Connects, and spawns the connection's background task.
+    /// Connects over plain TCP, and spawns the connection's background task.
     ///
-    /// TLS is not configured. A migration carries every row of a database over
-    /// this connection, so it belongs on a loopback or a private network, or
-    /// through a tunnel the operator already trusts.
+    /// A migration carries every row of a database over this connection, so a
+    /// cleartext one belongs on a loopback or a private network. Use
+    /// [`Target::connect_with`] to encrypt it.
     pub async fn connect(url: &str) -> Result<Self> {
-        let (client, connection) = tokio_postgres::connect(url, NoTls).await.map_err(|error| {
-            // Rendered here rather than through `From`, so there is no path by
-            // which a connection-string parse error echoes the string.
-            MigrateError::Target(format!("could not connect: {error}"))
-        })?;
+        Self::connect_with(url, &TargetTls::Disabled).await
+    }
 
-        tokio::spawn(async move {
-            if let Err(error) = connection.await {
-                tracing::error!(%error, "the connection to the target database ended");
+    /// Connects with the given transport security.
+    ///
+    /// The error never carries the connection string, which holds a password.
+    pub async fn connect_with(url: &str, tls: &TargetTls) -> Result<Self> {
+        let tls = connector(tls).map_err(|error| MigrateError::Target(error.to_string()))?;
+
+        // Two arms rather than one, because `tokio_postgres::connect` is
+        // generic over the connector and the two have different types. The
+        // body after each is identical and lives in `spawn_and_identify`.
+        match tls {
+            Some(tls) => {
+                let (client, connection) = tokio_postgres::connect(url, tls).await.map_err(
+                    // Rendered here rather than through `From`, so there is no
+                    // path by which a parse error echoes the string.
+                    |error| MigrateError::Target(format!("could not connect: {error}")),
+                )?;
+                tokio::spawn(async move {
+                    if let Err(error) = connection.await {
+                        tracing::error!(%error, "the connection to the target database ended");
+                    }
+                });
+                Self::identify(client).await
             }
-        });
+            None => {
+                let (client, connection) = tokio_postgres::connect(url, NoTls)
+                    .await
+                    .map_err(|error| MigrateError::Target(format!("could not connect: {error}")))?;
+                tokio::spawn(async move {
+                    if let Err(error) = connection.await {
+                        tracing::error!(%error, "the connection to the target database ended");
+                    }
+                });
+                Self::identify(client).await
+            }
+        }
+    }
 
+    /// Reads the server version, completing the handshake into a `Target`.
+    async fn identify(client: Client) -> Result<Self> {
         let version: String = client.query_one("SELECT version()", &[]).await?.get(0);
         Ok(Self { client, version })
     }

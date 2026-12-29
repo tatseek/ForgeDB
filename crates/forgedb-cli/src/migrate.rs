@@ -42,6 +42,21 @@ pub struct MigrateArgs {
     /// Write the generated DDL to this path.
     #[arg(long, value_name = "PATH")]
     schema_sql: Option<PathBuf>,
+
+    /// Encrypt the connection, verifying the server against the public roots.
+    ///
+    /// There is deliberately no "encrypt without verifying" mode: that is the
+    /// setting that looks secure and defends against nothing.
+    #[arg(long)]
+    tls: bool,
+
+    /// Encrypt the connection, verifying the server against this root
+    /// certificate instead of the public roots.
+    ///
+    /// Implies `--tls`. This is how an internal PostgreSQL with a private
+    /// certificate authority is reached.
+    #[arg(long, value_name = "PATH")]
+    tls_root_certificate: Option<PathBuf>,
 }
 
 /// Opens the source read-only, migrates it, and prints the report.
@@ -51,6 +66,7 @@ pub async fn run(config: Config, args: MigrateArgs) -> Result<(), Box<dyn std::e
         schema_only: args.schema_only,
         verify: !args.no_verify,
         dry_run: args.dry_run,
+        tls: forgedb_migrate::TargetTls::from_flags(args.tls, args.tls_root_certificate.as_deref()),
     };
 
     let url = match (&args.url, options.dry_run) {

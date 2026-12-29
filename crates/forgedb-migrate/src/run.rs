@@ -36,6 +36,8 @@ pub struct Options {
     pub verify: bool,
     /// Introspect and render the DDL without contacting a target.
     pub dry_run: bool,
+    /// How to reach the target: cleartext, or TLS with verification.
+    pub tls: crate::tls::TargetTls,
 }
 
 impl Default for Options {
@@ -45,6 +47,7 @@ impl Default for Options {
             schema_only: false,
             verify: true,
             dry_run: false,
+            tls: crate::tls::TargetTls::Disabled,
         }
     }
 }
@@ -95,6 +98,7 @@ pub async fn migrate(source: &Database, url: &str, options: &Options) -> Result<
         return Ok(Report {
             applied: false,
             target_version: None,
+            transport: "not contacted (dry run)".to_owned(),
             tables,
             unsupported,
             notes,
@@ -105,7 +109,7 @@ pub async fn migrate(source: &Database, url: &str, options: &Options) -> Result<
         });
     }
 
-    let target = Target::connect(url).await?;
+    let target = Target::connect_with(url, &options.tls).await?;
     tracing::info!(
         version = target.version(),
         "connected to the target database"
@@ -138,6 +142,7 @@ pub async fn migrate(source: &Database, url: &str, options: &Options) -> Result<
             Ok(Report {
                 applied: true,
                 target_version: Some(target.version().to_owned()),
+                transport: options.tls.describe().to_owned(),
                 tables: applied.outcomes,
                 unsupported,
                 notes,

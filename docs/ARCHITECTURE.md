@@ -60,10 +60,13 @@ Rules that hold regardless of milestone:
 
 Layers are listed outermost first: a request meets them in this order. CORS sits
 outside the body limit, because a preflight carries no body, and inside tracing,
-so a preflight is logged like any other request.
+so a preflight is logged like any other request. TLS is not a layer at all: it
+terminates at the listener, so every layer below sees the same request whether
+or not the connection was encrypted.
 
 ```
 TCP accept
+  -> TLS handshake              (only when a certificate is configured)
   -> TraceLayer                 (structured span; never records bodies)
   -> CorsLayer                  (absent entirely until origins are configured)
   -> RequestBodyLimitLayer      (bounded before any parsing)

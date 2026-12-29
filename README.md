@@ -15,10 +15,10 @@ and validated path to PostgreSQL.
 > a one-command migration to PostgreSQL that verifies every row it moved, and
 > a command-line tool for the operational surface.
 >
-> **It has not been audited, and there is no TLS.** ForgeDB binds loopback
-> by default; put a reverse proxy in front of it or do not expose it. A browser
-> application on another origin can call it once its origin is listed in
-> `server.cors_allowed_origins`, which is empty until an operator fills it. See
+> **It has not been audited.** ForgeDB binds loopback by default and serves
+> plain HTTP until it is given a certificate; a browser application on another
+> origin is refused until its origin is listed. Both are one config key each,
+> and both are off in a fresh project. See
 > [`docs/SECURITY.md`](docs/SECURITY.md) for the implemented controls and the
 > deliberate trade-offs, [`docs/ROADMAP.md`](docs/ROADMAP.md) for what is being
 > built, and [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md) for what is
@@ -30,8 +30,8 @@ and validated path to PostgreSQL.
 ## Requirements
 
 - Rust stable 1.101 or newer
-- A C toolchain: SQLite is compiled from source
-- Docker, only to run the PostgreSQL compatibility tests
+- A C toolchain and CMake: SQLite and the TLS backend are compiled from source
+- Docker and OpenSSL, only to run the PostgreSQL compatibility tests
 
 ## Build and run
 
@@ -192,6 +192,27 @@ wipe a table ([ADR-0009](docs/DECISIONS.md)).
 PostgreSQL and has no SQLite equivalent, so ForgeDB returns 501 rather than
 quietly storing a float ([ADR-0007](docs/DECISIONS.md)).
 
+### Serving HTTPS
+
+Plain HTTP until ForgeDB is given a certificate and a key:
+
+```toml
+[server]
+tls_certificate_path = "cert.pem"   # certificate, then any intermediates
+tls_key_path         = "key.pem"    # the matching private key
+```
+
+Both or neither. One alone is a startup error, not a server that quietly
+speaks HTTP on a port you believe is encrypted — and so is a missing file, a
+file that is not PEM, or a key that does not belong to its certificate. All of
+it is checked before the port is bound.
+
+The key stays in its file: ForgeDB reads it at startup and never logs, prints
+or copies it, and no error carries file contents. TLS 1.2 and 1.3 only, which
+is not a setting — rustls does not implement the older versions, so they cannot
+be switched on by mistake. Certificates are read once, so renewing one needs a
+restart ([ADR-0027](docs/DECISIONS.md)).
+
 ### Calling it from a browser
 
 Cross-origin requests are refused until an operator says otherwise:
@@ -218,10 +239,12 @@ Boolean composition (`and`/`or`/`not`), bulk insert, upsert, resource embedding,
 rows. These are absent rather than half-working: an unsupported request shape
 returns an actionable error instead of being guessed at.
 
-Also absent: **TLS**, OAuth providers, magic links, MFA, email
-delivery, an audit log, and rate limiting on the data API. CORS is supported but
-off until configured, and has no credentials mode — tokens travel in headers,
-never cookies ([ADR-0026](docs/DECISIONS.md)).
+Also absent: OAuth providers, magic links, MFA, email delivery, an audit log,
+and rate limiting on the data API. CORS and TLS are both supported but off
+until configured. CORS has no credentials mode — tokens travel in headers,
+never cookies ([ADR-0026](docs/DECISIONS.md)) — and TLS offers no HTTP/2, no
+client certificates, no HSTS and no certificate reloading
+([ADR-0027](docs/DECISIONS.md)).
 [`docs/ROADMAP.md`](docs/ROADMAP.md) lists the full set, so nobody has to read
 the code to find out.
 
@@ -304,6 +327,8 @@ the repository root. Precedence is defaults < file < environment.
 | `server.max_body_bytes` | `FORGEDB_SERVER_MAX_BODY_BYTES` | `1048576` |
 | `server.shutdown_grace_seconds` | `FORGEDB_SERVER_SHUTDOWN_GRACE_SECONDS` | `10` |
 | `server.cors_allowed_origins` | `FORGEDB_SERVER_CORS_ALLOWED_ORIGINS` | `[]` (CORS off) |
+| `server.tls_certificate_path` | `FORGEDB_SERVER_TLS_CERTIFICATE_PATH` | unset (plain HTTP) |
+| `server.tls_key_path` | `FORGEDB_SERVER_TLS_KEY_PATH` | unset (plain HTTP) |
 | `database.path` | `FORGEDB_DATABASE_PATH` | `forgedb.db` |
 | `database.migrations_path` | `FORGEDB_DATABASE_MIGRATIONS_PATH` | `migrations` |
 | `database.busy_timeout_ms` | `FORGEDB_DATABASE_BUSY_TIMEOUT_MS` | `5000` |
@@ -338,7 +363,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-302 tests, including property-based suites over the binding and canonicalisation
+329 tests, including property-based suites over the binding and canonicalisation
 invariants, a log-capture test that fails if any credential reaches the log, and
 a durability test that kills a real server and checks every acknowledged row
 survived.

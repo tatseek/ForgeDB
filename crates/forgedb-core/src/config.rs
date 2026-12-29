@@ -58,6 +58,17 @@ pub struct ServerConfig {
     /// and no path. A single `"*"` allows any origin; see
     /// [`crate::cors`] for why that is a decision rather than a shortcut.
     pub cors_allowed_origins: Vec<String>,
+    /// PEM file holding the server certificate, then any intermediates.
+    ///
+    /// Set this and [`Self::tls_key_path`] together to serve HTTPS. Neither —
+    /// the default — serves plain HTTP. One without the other is a load error
+    /// rather than a silent fall back to HTTP; see [`crate::tls`].
+    pub tls_certificate_path: Option<PathBuf>,
+    /// PEM file holding the private key matching [`Self::tls_certificate_path`].
+    ///
+    /// The key stays in this file. ForgeDB reads it at startup and never logs
+    /// it, never prints it and never copies it anywhere.
+    pub tls_key_path: Option<PathBuf>,
 }
 
 /// Embedded database settings.
@@ -116,6 +127,9 @@ impl Default for ServerConfig {
             shutdown_grace_seconds: 10,
             // Off: a fresh project answers no browser on another origin.
             cors_allowed_origins: Vec::new(),
+            // Off: a fresh project serves plain HTTP on loopback.
+            tls_certificate_path: None,
+            tls_key_path: None,
         }
     }
 }
@@ -222,6 +236,14 @@ impl Config {
                 .map(str::to_owned)
                 .collect();
         }
+        if let Some(raw) = get("SERVER_TLS_CERTIFICATE_PATH") {
+            // An empty value clears it, so one deployment can turn TLS off
+            // without editing the file. The both-or-neither rule still applies.
+            self.server.tls_certificate_path = optional_path(&raw);
+        }
+        if let Some(raw) = get("SERVER_TLS_KEY_PATH") {
+            self.server.tls_key_path = optional_path(&raw);
+        }
         if let Some(raw) = get("DATABASE_PATH") {
             self.database.path = PathBuf::from(raw);
         }
@@ -327,8 +349,24 @@ impl Config {
         crate::cors::policy(&self.server.cors_allowed_origins).map_err(|error| {
             Error::config_value("server.cors_allowed_origins", error.to_string())
         })?;
+        // A certificate without a key, or the reverse, would otherwise start
+        // and serve plain HTTP on a port the operator believes is encrypted.
+        crate::tls::paths(
+            self.server.tls_certificate_path.as_deref(),
+            self.server.tls_key_path.as_deref(),
+        )
+        .map_err(|error| Error::config_value("server.tls_certificate_path", error.to_string()))?;
         Ok(())
     }
+}
+
+/// An environment value naming a file, where empty means "not set".
+///
+/// Without this, `FORGEDB_SERVER_TLS_KEY_PATH=` would configure a path of `""`
+/// and fail later with a confusing read error.
+fn optional_path(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
 }
 
 fn parse_bool(raw: &str) -> Option<bool> {
@@ -503,6 +541,63 @@ mod tests {
             .apply_env(env(&[("FORGEDB_SERVER_CORS_ALLOWED_ORIGINS", "")]))
             .expect("overrides apply");
         assert!(config.server.cors_allowed_origins.is_empty());
+    }
+
+    #[test]
+    fn tls_is_off_until_both_files_are_configured() {
+        let config = Config::default();
+        assert!(config.server.tls_certificate_path.is_none());
+        assert!(config.server.tls_key_path.is_none());
+        config.validate().expect("the default validates");
+    }
+
+    #[test]
+    fn tls_paths_come_from_the_environment_and_empty_clears_them() {
+        let mut config = Config::default();
+        config
+            .apply_env(env(&[
+                (
+                    "FORGEDB_SERVER_TLS_CERTIFICATE_PATH",
+                    "/etc/forgedb/cert.pem",
+                ),
+                ("FORGEDB_SERVER_TLS_KEY_PATH", "/etc/forgedb/key.pem"),
+            ]))
+            .expect("overrides apply");
+        assert_eq!(
+            config.server.tls_certificate_path,
+            Some(PathBuf::from("/etc/forgedb/cert.pem"))
+        );
+        config.validate().expect("a complete pair validates");
+
+        // An empty value turns TLS off for one deployment without editing the
+        // file; a path of "" would otherwise fail later as a read error.
+        config
+            .apply_env(env(&[
+                ("FORGEDB_SERVER_TLS_CERTIFICATE_PATH", ""),
+                ("FORGEDB_SERVER_TLS_KEY_PATH", "  "),
+            ]))
+            .expect("overrides apply");
+        assert_eq!(config.server.tls_certificate_path, None);
+        assert_eq!(config.server.tls_key_path, None);
+    }
+
+    #[test]
+    fn validate_refuses_half_a_tls_configuration() {
+        // The failure this prevents: a server that starts, looks configured,
+        // and serves plain HTTP on a port believed to be encrypted.
+        let mut config = Config::default();
+        config.server.tls_certificate_path = Some(PathBuf::from("cert.pem"));
+        let error = config
+            .validate()
+            .expect_err("a lone certificate is refused");
+        assert!(
+            error.to_string().contains("server.tls_certificate_path"),
+            "{error}"
+        );
+
+        let mut config = Config::default();
+        config.server.tls_key_path = Some(PathBuf::from("key.pem"));
+        config.validate().expect_err("a lone key is refused");
     }
 
     #[test]

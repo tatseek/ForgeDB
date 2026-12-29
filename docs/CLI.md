@@ -84,8 +84,8 @@ forgedb status [--json]
 
 Answers "is this project in the state I think it is?" — configuration in
 effect, where the database is and how big, which migrations have run and which
-have not, which tables have row-level security, which browser origins may call
-the server, and whether each secret is set.
+have not, which tables have row-level security, whether the port is encrypted,
+which browser origins may call the server, and whether each secret is set.
 
 **It applies nothing.** A `status` that migrated as a side effect would be a
 trap, and a test asserts it does not create the database.
@@ -173,6 +173,13 @@ forgedb migrate postgres [--url <URL>] [--dry-run] [--schema-only]
 Copies the schema and every row into PostgreSQL, then proves the result by
 comparing both databases row by row. Full description in
 [`MIGRATION_DESIGN.md`](MIGRATION_DESIGN.md).
+
+`--tls` encrypts the connection and verifies the server against the public
+roots; `--tls-root-certificate PATH` verifies against a private authority
+instead and implies `--tls`. There is deliberately no mode that encrypts
+without verifying — that is the setting that looks secure and defends against
+nothing ([ADR-0028](DECISIONS.md)). The report's `Transport:` line says which
+of the two happened, so a migration that moved rows in cleartext says so.
 
 Prefer `FORGEDB_POSTGRES_URL` over `--url`: an argument is visible in the
 process list to every other user on the machine, and in shell history.

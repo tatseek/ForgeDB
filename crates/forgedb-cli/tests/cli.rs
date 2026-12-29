@@ -218,6 +218,40 @@ async fn status_says_what_a_browser_is_allowed_not_what_the_file_says() {
 }
 
 #[tokio::test]
+async fn status_says_whether_the_port_is_encrypted() {
+    let dir = project().await;
+
+    let printed = stdout(&run(dir.path(), &["status"]));
+    assert!(printed.contains("tls"), "{printed}");
+    assert!(printed.contains("off"), "{printed}");
+
+    let config = dir.path().join("forgedb.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(
+        &config,
+        text.replace(
+            "cors_allowed_origins = []",
+            "cors_allowed_origins = []\ntls_certificate_path = \"cert.pem\"\ntls_key_path = \"key.pem\"",
+        ),
+    )
+    .unwrap();
+    let printed = stdout(&run(dir.path(), &["status"]));
+    assert!(printed.contains("cert.pem"), "{printed}");
+    assert!(printed.contains("key.pem"), "{printed}");
+
+    // Half a configuration is reported as a config that will not start, not
+    // as TLS being on.
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, text.replace("tls_key_path = \"key.pem\"", "")).unwrap();
+    let output = run(dir.path(), &["status"]);
+    let printed = format!("{}{}", stdout(&output), stderr(&output));
+    assert!(
+        printed.contains("INVALID") || printed.contains("tls_certificate_path"),
+        "half a TLS configuration must be called out: {printed}"
+    );
+}
+
+#[tokio::test]
 async fn status_never_prints_a_secret_only_whether_it_is_set() {
     let dir = project().await;
     let output = Command::new(FORGEDB)

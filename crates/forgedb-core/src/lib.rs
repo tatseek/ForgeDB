@@ -7,7 +7,9 @@ pub mod config;
 pub mod cors;
 pub mod error;
 pub mod telemetry;
+pub mod tls;
 
 pub use config::{AuthConfig, Config, DatabaseConfig, LogConfig, ServerConfig};
 pub use cors::{CorsPolicy, Origin, OriginError};
 pub use error::{Error, Result};
+pub use tls::{TlsConfigError, TlsPaths};

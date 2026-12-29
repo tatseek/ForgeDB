@@ -106,6 +106,12 @@ pub struct Report {
     pub applied: bool,
     /// The target server's version, when one was contacted.
     pub target_version: Option<String>,
+    /// Whether the connection carrying the rows was encrypted, in words.
+    ///
+    /// A migration moves every row of a database. A report that does not say
+    /// how they crossed the network leaves the most important property of the
+    /// transfer to be assumed.
+    pub transport: String,
     /// Per-table outcomes, in name order.
     pub tables: Vec<TableOutcome>,
     /// Objects that were not carried across.
@@ -149,6 +155,7 @@ impl Report {
             Some(version) => out.push_str(&format!("Target: {version}\n")),
             None => out.push_str("Target: not contacted (dry run)\n"),
         }
+        out.push_str(&format!("Transport: {}\n", self.transport));
         out.push_str(&format!(
             "Status: {}\n\n",
             if !self.applied {

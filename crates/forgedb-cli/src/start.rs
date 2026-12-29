@@ -81,9 +81,19 @@ pub async fn run(mut config: Config, args: StartArgs) -> Result<(), Box<dyn std:
     let state = AppState::new(db.clone(), auth, config.auth.rate_limit_per_minute);
     let server = Server::bind(&config.server, state).await?;
     let addr = server.local_addr()?;
-    tracing::info!(%addr, "forgedb listening");
+    // The scheme is read from the server rather than from the config, so the
+    // banner cannot say `https` for a listener that is not actually serving it.
+    let scheme = if server.is_tls() { "https" } else { "http" };
+    tracing::info!(%addr, tls = server.is_tls(), "forgedb listening");
     // Printed as well as logged: a JSON log line is not a friendly startup message.
-    println!("ForgeDB listening on http://{addr}  (health: http://{addr}/health)");
+    println!("ForgeDB listening on {scheme}://{addr}  (health: {scheme}://{addr}/health)");
+    if !server.is_tls() && !config.server.host.is_loopback() {
+        // Loud, because this is the combination that puts tokens and rows on
+        // the wire in cleartext for anyone on the path to read.
+        println!(
+            "WARNING: this address is reachable from the network and TLS is off.              Set server.tls_certificate_path and server.tls_key_path, or put a              reverse proxy in front of ForgeDB."
+        );
+    }
 
     let outcome = server.run(shutdown::signal()).await;
     db.close().await;

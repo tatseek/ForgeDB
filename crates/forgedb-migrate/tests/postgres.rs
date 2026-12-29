@@ -559,3 +559,128 @@ async fn seed(database: &Database) {
         .await
         .unwrap();
 }
+
+/// The environment variable naming a server reachable by a name its
+/// certificate covers.
+const TLS_URL_ENV: &str = "FORGEDB_TEST_POSTGRES_TLS_URL";
+/// The environment variable naming that server's root certificate.
+const TLS_ROOT_ENV: &str = "FORGEDB_TEST_POSTGRES_TLS_ROOT";
+
+/// The TLS connection string and root certificate, or a printed reason.
+fn tls_fixture(test: &str) -> Option<(String, std::path::PathBuf)> {
+    let (Ok(url), Ok(root)) = (std::env::var(TLS_URL_ENV), std::env::var(TLS_ROOT_ENV)) else {
+        eprintln!(
+            "SKIPPED {test}: {TLS_URL_ENV} and {TLS_ROOT_ENV} are not both set, so there is \
+             no TLS-enabled PostgreSQL to migrate into. Run scripts/postgres-test.sh."
+        );
+        return None;
+    };
+    Some((url, std::path::PathBuf::from(root)))
+}
+
+#[tokio::test]
+async fn a_migration_runs_over_a_verified_tls_connection() {
+    let Some((tls_url, root)) = tls_fixture("tls_migration") else {
+        return;
+    };
+    let Some(scratch) = Scratch::create("tls_migration").await else {
+        return;
+    };
+
+    let (database, _dir) = source(FIXTURE_SCHEMA).await;
+    seed(&database).await;
+
+    let url = replace_database(&tls_url, &scratch.name);
+    let options = Options {
+        tls: forgedb_migrate::TargetTls::PrivateRoot(root),
+        ..Options::default()
+    };
+    let report = forgedb_migrate::migrate(&database, &url, &options)
+        .await
+        .expect("the migration runs over TLS");
+
+    assert!(report.applied, "{}", report.render());
+    assert!(report.succeeded(), "{}", report.render());
+    assert!(
+        report.transport.contains("verified"),
+        "the report must say the connection was verified: {}",
+        report.transport
+    );
+    // Not a smoke test: the rows really crossed the encrypted connection and
+    // were compared on the far side.
+    assert!(
+        report.tables.iter().any(|table| table.rows_copied > 0),
+        "{}",
+        report.render()
+    );
+
+    scratch.drop_now().await;
+}
+
+#[tokio::test]
+async fn tls_to_an_untrusted_server_fails_rather_than_falling_back() {
+    // The failure that matters: a migration that cannot verify the server and
+    // carries every row over a cleartext connection anyway.
+    let Some((tls_url, _)) = tls_fixture("tls_untrusted") else {
+        return;
+    };
+    let Some(scratch) = Scratch::create("tls_untrusted").await else {
+        return;
+    };
+
+    let (database, _dir) = source(FIXTURE_SCHEMA).await;
+    seed(&database).await;
+
+    // The test server's certificate is self-signed, so the public roots must
+    // not accept it.
+    let url = replace_database(&tls_url, &scratch.name);
+    let options = Options {
+        tls: forgedb_migrate::TargetTls::PublicRoots,
+        ..Options::default()
+    };
+    let outcome = forgedb_migrate::migrate(&database, &url, &options).await;
+
+    let error = outcome.expect_err("an unverifiable server must be refused");
+    assert!(
+        matches!(error, MigrateError::Target(_)),
+        "expected a target error, got {error:?}"
+    );
+
+    // And the target is untouched: nothing was written over a connection that
+    // could not be verified.
+    let client = scratch.client().await;
+    let tables: i64 = client
+        .query_one(
+            "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public'",
+            &[],
+        )
+        .await
+        .expect("count tables")
+        .get(0);
+    assert_eq!(tables, 0, "a refused connection must leave nothing behind");
+
+    scratch.drop_now().await;
+}
+
+#[tokio::test]
+async fn a_root_certificate_that_is_not_one_is_refused_before_connecting() {
+    let Some((tls_url, _)) = tls_fixture("tls_bad_root") else {
+        return;
+    };
+
+    let (database, _dir) = source(FIXTURE_SCHEMA).await;
+    let dir = tempfile::tempdir().unwrap();
+    let junk = dir.path().join("ca.pem");
+    std::fs::write(&junk, "not a certificate\n").unwrap();
+
+    let options = Options {
+        tls: forgedb_migrate::TargetTls::PrivateRoot(junk),
+        ..Options::default()
+    };
+    let outcome = forgedb_migrate::migrate(&database, &tls_url, &options).await;
+    let error = outcome.expect_err("a junk root certificate is refused");
+    assert!(
+        error.to_string().contains("certificate"),
+        "the error should name the problem: {error}"
+    );
+}

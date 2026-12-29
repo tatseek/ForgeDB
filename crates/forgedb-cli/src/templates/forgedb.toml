@@ -19,6 +19,13 @@ shutdown_grace_seconds = 10
 # `["*"]` allows every origin and is logged as a warning at startup. There is
 # deliberately no credentials support; tokens travel in headers, not cookies.
 cors_allowed_origins = []
+# TLS. Both or neither: one alone is a startup error rather than a server that
+# quietly speaks plain HTTP on a port you believe is encrypted.
+#   tls_certificate_path = "cert.pem"   # certificate, then any intermediates
+#   tls_key_path         = "key.pem"    # the matching private key
+# The key stays in that file; ForgeDB reads it at startup and never logs,
+# prints or copies it. Unset — the default — serves plain HTTP, which is fine
+# on loopback and nowhere else.
 
 [database]
 path = "forgedb.db"

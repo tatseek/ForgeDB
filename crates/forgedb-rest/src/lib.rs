@@ -15,9 +15,11 @@ mod prefer;
 pub mod ratelimit;
 pub mod server;
 pub mod state;
+pub mod tls;
 
 pub use bootstrap::{BootstrapError, prepare};
 pub use error::{ApiError, ErrorBody};
 pub use ratelimit::RateLimiter;
 pub use server::{ServeError, Server, router};
 pub use state::AppState;
+pub use tls::TlsError;

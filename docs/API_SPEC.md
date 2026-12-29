@@ -5,7 +5,10 @@
 
 ## Conventions
 
-- Base URL: `http://{host}:{port}`, loopback by default.
+- Base URL: `http://{host}:{port}`, loopback by default — `https` once
+  `server.tls_certificate_path` and `server.tls_key_path` are set. Nothing else
+  about the API changes; TLS protects the channel and decides nothing about
+  who may read what.
 - Bodies are JSON; responses carry `content-type: application/json`.
 - Requests larger than `server.max_body_bytes` (default 1 MiB) are rejected with
   `413 Payload Too Large` before routing or parsing.

@@ -67,6 +67,10 @@ pub async fn run(
                 "port": config.server.port,
                 "loopback_only": config.server.host.is_loopback(),
                 "cors_allowed_origins": config.server.cors_allowed_origins,
+                "tls": config.server.tls_certificate_path.is_some()
+                    && config.server.tls_key_path.is_some(),
+                "tls_certificate_path": config.server.tls_certificate_path,
+                "tls_key_path": config.server.tls_key_path,
             },
             "database": {
                 "path": config.database.path.display().to_string(),
@@ -111,16 +115,21 @@ pub async fn run(
             "  (absent; built-in defaults in effect)"
         }
     );
+    let tls = forgedb_core::tls::paths(
+        config.server.tls_certificate_path.as_deref(),
+        config.server.tls_key_path.as_deref(),
+    );
     println!(
         "  listen        {}:{}{}",
         config.server.host,
         config.server.port,
-        if config.server.host.is_loopback() {
-            "  (loopback only)"
-        } else {
-            "  (REACHABLE FROM THE NETWORK — there is no TLS)"
+        match (config.server.host.is_loopback(), matches!(tls, Ok(Some(_)))) {
+            (true, _) => "  (loopback only)",
+            (false, true) => "  (reachable from the network)",
+            (false, false) => "  (REACHABLE FROM THE NETWORK IN CLEARTEXT — no TLS)",
         }
     );
+    println!("  tls           {}", describe_tls(&tls));
     println!(
         "  cors          {}",
         describe_cors(&config.server.cors_allowed_origins)
@@ -237,6 +246,26 @@ async fn read_protected_tables(db: &Database) -> Vec<String> {
 }
 
 /// Joins names, with a count, so a wide schema does not fill the screen.
+/// One line describing transport security.
+///
+/// Reports what the two config keys resolve to, not whether the files parse:
+/// `status` opens nothing, and a certificate it validated here would be a
+/// certificate read twice and possibly differently.
+fn describe_tls(
+    resolved: &Result<Option<forgedb_core::tls::TlsPaths>, forgedb_core::tls::TlsConfigError>,
+) -> String {
+    match resolved {
+        Ok(None) => "off (the server speaks plain HTTP)".to_owned(),
+        Ok(Some(paths)) => format!(
+            "on  certificate {}  key {}",
+            paths.certificate.display(),
+            paths.key.display()
+        ),
+        // `start` would refuse this config; saying so is more use than a count.
+        Err(error) => format!("INVALID — the server will not start: {error}"),
+    }
+}
+
 /// One line describing the cross-origin policy.
 ///
 /// Says what a browser is allowed, not what the file contains, because the two

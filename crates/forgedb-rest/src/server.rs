@@ -1,13 +1,15 @@
 //! Listener construction, routing and graceful shutdown.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
 use axum::routing::{get, post};
+use axum_server::Handle;
+use axum_server::tls_rustls::RustlsConfig;
 use forgedb_core::config::ServerConfig;
 use forgedb_core::cors::CorsPolicy;
-use tokio::net::TcpListener;
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::trace::TraceLayer;
 
@@ -42,6 +44,20 @@ pub enum ServeError {
         /// Which entry was refused, and why.
         #[source]
         source: forgedb_core::cors::OriginError,
+    },
+    /// The configured certificate and key do not describe a usable listener.
+    #[error("TLS is configured but not usable")]
+    Tls {
+        /// What was wrong with the certificate or key.
+        #[source]
+        source: crate::tls::TlsError,
+    },
+    /// The certificate and key were not configured as a pair.
+    #[error("TLS is half configured")]
+    TlsConfig {
+        /// Which half was missing.
+        #[source]
+        source: forgedb_core::tls::TlsConfigError,
     },
 }
 
@@ -85,9 +101,12 @@ pub fn router(config: &ServerConfig, policy: &CorsPolicy, state: AppState) -> Ro
 /// A bound, not-yet-serving ForgeDB HTTP server.
 #[derive(Debug)]
 pub struct Server {
-    listener: TcpListener,
+    listener: std::net::TcpListener,
+    addr: SocketAddr,
     router: Router,
     shutdown_grace: Duration,
+    /// `Some` when the listener will speak TLS; `None` for plain HTTP.
+    tls: Option<Arc<rustls::ServerConfig>>,
 }
 
 impl Server {
@@ -102,20 +121,49 @@ impl Server {
         let policy = forgedb_core::cors::policy(&config.cors_allowed_origins)
             .map_err(|source| ServeError::Cors { source })?;
 
+        // Same reasoning: the pair is resolved again rather than trusted, and
+        // the certificate is read before the port is bound, so a bad pair
+        // fails without ever having accepted a connection.
+        let tls = forgedb_core::tls::paths(
+            config.tls_certificate_path.as_deref(),
+            config.tls_key_path.as_deref(),
+        )
+        .map_err(|source| ServeError::TlsConfig { source })?;
+        let tls = match tls {
+            Some(paths) => Some(Arc::new(
+                crate::tls::server_config(&paths.certificate, &paths.key)
+                    .map_err(|source| ServeError::Tls { source })?,
+            )),
+            None => None,
+        };
+
         let addr = SocketAddr::new(config.host, config.port);
-        let listener = TcpListener::bind(addr)
-            .await
+        let listener = std::net::TcpListener::bind(addr)
             .map_err(|source| ServeError::Bind { addr, source })?;
+        // axum-server drives the accept loop itself and needs a listener that
+        // does not block its runtime thread.
+        listener
+            .set_nonblocking(true)
+            .map_err(|source| ServeError::Bind { addr, source })?;
+        let addr = listener.local_addr().map_err(ServeError::LocalAddr)?;
+
         Ok(Self {
             listener,
+            addr,
             router: router(config, &policy, state),
             shutdown_grace: Duration::from_secs(config.shutdown_grace_seconds),
+            tls,
         })
     }
 
     /// The address actually bound, with any ephemeral port resolved.
     pub fn local_addr(&self) -> Result<SocketAddr, ServeError> {
-        self.listener.local_addr().map_err(ServeError::LocalAddr)
+        Ok(self.addr)
+    }
+
+    /// Whether this listener will speak TLS.
+    pub fn is_tls(&self) -> bool {
+        self.tls.is_some()
     }
 
     /// Serves until `shutdown` resolves, then drains in-flight requests.
@@ -132,10 +180,6 @@ impl Server {
             let _ = tx.send(true);
         });
 
-        let mut drain_rx = rx.clone();
-        let mut serve_rx = rx;
-        let grace = self.shutdown_grace;
-
         // `into_make_service_with_connect_info` is what gives the auth routes
         // the client address they rate-limit on. Without it they would share
         // one bucket, and one client could lock everyone else out.
@@ -143,23 +187,67 @@ impl Server {
             .router
             .into_make_service_with_connect_info::<SocketAddr>();
 
-        let serve = axum::serve(self.listener, service).with_graceful_shutdown(async move {
-            let _ = serve_rx.wait_for(|fired| *fired).await;
-            tracing::info!("shutdown signal received; draining in-flight requests");
-        });
+        let handle: Handle<SocketAddr> = Handle::new();
+        {
+            // `None`, not the grace period: axum-server drains indefinitely and
+            // the deadline below is what bounds it, so the two listeners and
+            // the pre-TLS behaviour all stop the same way.
+            let handle = handle.clone();
+            let mut rx = rx.clone();
+            tokio::spawn(async move {
+                let _ = rx.wait_for(|fired| *fired).await;
+                tracing::info!("shutdown signal received; draining in-flight requests");
+                handle.graceful_shutdown(None);
+            });
+        }
 
-        tokio::select! {
-            result = serve => result.map_err(ServeError::Serve),
-            () = async move {
-                let _ = drain_rx.wait_for(|fired| *fired).await;
+        let grace = self.shutdown_grace;
+        let deadline = {
+            let mut rx = rx;
+            async move {
+                let _ = rx.wait_for(|fired| *fired).await;
                 tokio::time::sleep(grace).await;
-            } => {
-                tracing::warn!(
-                    grace_seconds = grace.as_secs(),
-                    "shutdown grace period elapsed; dropping remaining connections",
-                );
-                Ok(())
             }
+        };
+
+        match self.tls {
+            Some(tls) => {
+                let serve =
+                    axum_server::from_tcp_rustls(self.listener, RustlsConfig::from_config(tls))
+                        .map_err(ServeError::Serve)?
+                        .handle(handle)
+                        .serve(service);
+                drive(serve, deadline, grace).await
+            }
+            None => {
+                let serve = axum_server::from_tcp(self.listener)
+                    .map_err(ServeError::Serve)?
+                    .handle(handle)
+                    .serve(service);
+                drive(serve, deadline, grace).await
+            }
+        }
+    }
+}
+
+/// Runs the server until it stops on its own or the grace period elapses.
+///
+/// One implementation for both listeners: a plain and a TLS server must not be
+/// able to drift into different shutdown behaviour, because only one of them
+/// would then be the one the tests cover.
+async fn drive<S, D>(serve: S, deadline: D, grace: Duration) -> Result<(), ServeError>
+where
+    S: Future<Output = std::io::Result<()>>,
+    D: Future<Output = ()>,
+{
+    tokio::select! {
+        result = serve => result.map_err(ServeError::Serve),
+        () = deadline => {
+            tracing::warn!(
+                grace_seconds = grace.as_secs(),
+                "shutdown grace period elapsed; dropping remaining connections",
+            );
+            Ok(())
         }
     }
 }

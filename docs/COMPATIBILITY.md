@@ -34,6 +34,12 @@ works; there is no credentials mode, because ForgeDB authenticates with headers
 rather than cookies. Server-side callers, native applications and `curl` are
 unaffected either way. See [ADR-0026](DECISIONS.md).
 
+**The port is plain HTTP until ForgeDB is given a certificate.** Set
+`server.tls_certificate_path` and `server.tls_key_path` together and it serves
+HTTPS over TLS 1.2 or 1.3; set one of them and it refuses to start rather than
+serving cleartext on a port believed to be encrypted. HTTP/2 is not advertised
+and client certificates are not accepted. See [ADR-0027](DECISIONS.md).
+
 ### Reference evidence
 
 Type renderings are checked against **PostgreSQL 17.12**, captured by
@@ -54,6 +60,12 @@ listed under known differences.
 | Request body size limit | PostgREST has no equivalent default | Supported | `forgedb-rest/tests/health.rs::oversized_body_is_rejected` | Returns 413 above `server.max_body_bytes` | DoS |
 | Health reports database reachability | n/a | Supported | `health.rs::health_reports_ok_with_a_reachable_database` | 503 + `degraded` when unreachable | reliability |
 | Health does not disclose the database path | n/a | Supported | `health.rs::health_does_not_disclose_the_database_path` | — | disclosure |
+| TLS off until a certificate is configured | n/a (ForgeDB-specific) | Supported | `tls.rs::tls_is_off_until_a_certificate_is_configured` | Plain HTTP by default, as before | cleartext traffic |
+| HTTPS is served, and verified by the client | n/a | Supported | `tls.rs::a_configured_certificate_serves_https` | TLS 1.2 and 1.3 only; `http/1.1` ALPN | cleartext traffic |
+| Cleartext is refused on the TLS port | n/a | Supported | `tls.rs::plain_http_to_a_tls_port_is_refused_rather_than_served` | No protocol sniffing, no downgrade | downgrade |
+| Half a TLS configuration refuses to start | n/a | Supported | `tls.rs::half_a_configuration_refuses_to_start` | Also a mismatched, missing or malformed pair | cleartext traffic |
+| Migration over a verified TLS connection | `sslmode=verify-full` | Supported | `postgres.rs::a_migration_runs_over_a_verified_tls_connection` | No `require` equivalent: verification is not optional | cleartext traffic |
+| An unverifiable target is refused | `sslmode=verify-full` | Supported | `postgres.rs::tls_to_an_untrusted_server_fails_rather_than_falling_back` | No fall back to cleartext | downgrade |
 | CORS off until origins are configured | n/a (ForgeDB-specific) | Supported | `cors.rs::cors_is_off_until_an_origin_is_configured` | No comparison with PostgREST's default is claimed; none was measured | cross-origin read |
 | An unlisted origin is never allowed | n/a | Supported | `cors.rs::an_origin_that_is_not_listed_gets_no_permission` | No reflection, no wildcard subdomains | cross-origin read |
 | CORS grants no access of its own | n/a | Supported | `cors.rs::an_allowed_origin_still_has_to_authenticate` | Auth and RLS run unchanged | privilege escalation |

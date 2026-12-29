@@ -65,28 +65,11 @@ jobs:
 
   migrate:
     # The PostgreSQL migration is a compatibility claim, so it is tested
-    # against a real server rather than a fixture. Its own job, because a
-    # service container is a Linux-only facility and gating one inside the
-    # matrix above would leave the Windows job referring to an image that does
-    # not exist.
+    # against a real server rather than a fixture. Its own job, because Docker
+    # is a Linux-only facility here and gating one inside the matrix above
+    # would leave the Windows job referring to a container that does not exist.
     name: PostgreSQL migration (live server)
     runs-on: ubuntu-latest
-
-    services:
-      postgres:
-        image: postgres:17-alpine
-        env:
-          POSTGRES_PASSWORD: forgedb-ci
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-        ports:
-          - 5432:5432
-
-    env:
-      FORGEDB_TEST_POSTGRES_URL: postgres://postgres:forgedb-ci@127.0.0.1:5432/postgres
 
     steps:
       - uses: actions/checkout@v4
@@ -95,6 +78,12 @@ jobs:
         run: rustup toolchain install stable --profile minimal --no-self-update
 
       - uses: Swatinem/rust-cache@v2
+
+      - name: Start PostgreSQL
+        # The same script a developer runs, rather than a service container:
+        # the TLS tests need a server holding a certificate, which a service
+        # container cannot be given, and one server is one behaviour to trust.
+        run: ./scripts/postgres-test.sh | sed 's/^export //' >> "$GITHUB_ENV"
 
       - name: Migration suite
         run: |
@@ -107,6 +96,10 @@ jobs:
           # right behaviour locally and would otherwise make this job green
           # while testing nothing.
           if grep -q SKIPPED result.txt; then
-            echo "::error::the migration suite skipped; the PostgreSQL service container was not reachable"
+            echo "::error::the migration suite skipped; the PostgreSQL container was not reachable"
             exit 1
           fi
+
+      - name: Stop PostgreSQL
+        if: always()
+        run: ./scripts/postgres-test.sh stop

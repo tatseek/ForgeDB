@@ -6,3 +6,6 @@
 .env
 /forgedb.toml.local
 walkthrough.log
+
+# The certificate scripts/postgres-test.sh generates for the test server.
+.postgres-test-ca.pem

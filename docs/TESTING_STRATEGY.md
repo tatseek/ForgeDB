@@ -19,7 +19,8 @@ suite skips.
 
 | Layer | Location | Count | What it covers |
 |---|---|---|---|
-| Unit | `forgedb-core/src/config.rs` | 14 | Config defaults, parsing, env overrides, validation, secret non-disclosure, CORS keys |
+| Unit | `forgedb-core/src/config.rs` | 17 | Config defaults, parsing, env overrides, validation, secret non-disclosure, CORS and TLS keys |
+| Security | `forgedb-core/src/tls.rs` | 3 | Both files or neither; one alone is refused |
 | Security | `forgedb-core/src/cors.rs` | 12 | Origin parsing and normalisation, every refusal, wildcard handling, duplicates |
 | Unit | `forgedb-db/src/{schema,migrate}.rs` | 3 | Identifier quoting, checksum stability, missing migration directory |
 | Unit | `forgedb-rest/src/prefer.rs` | 4 | `Prefer` header parsing |
@@ -36,20 +37,24 @@ suite skips.
 | Security | `forgedb-rest/tests/auth.rs` | 16 | Signup, sign-in, enumeration parity, refresh rotation and replay, logout, recovery, reset, rate limiting, internal-table lockout, forged and tampered tokens |
 | Security | `forgedb-rest/tests/rls.rs` | 14 | Per-caller visibility, cross-account read/update/delete attempts, `WITH CHECK` rollback, service-role bypass and near-miss keys, locked tables, broken policies |
 | Unit | `forgedb-migrate/src/verify.rs` | 5 | Target ordering: qualified terms, byte collation, `NULLS FIRST`, NULL vs empty string |
+| Security | `forgedb-migrate/src/tls.rs` | 4 | Flag resolution, a root certificate implying TLS, refusal of one that is not a certificate |
 | Unit | `forgedb-migrate/tests/schema.rs` | 22 | Introspection, type mapping and widenings, every refusal, DDL generation, identity detection, quoting |
 | Unit | `forgedb-migrate/tests/values.rs` | 11 | Value rendering both ways: NULLs, booleans, bytes, float bits, non-finite floats, timestamps, JSON canonicalisation |
-| Compatibility | `forgedb-migrate/tests/postgres.rs` | 8 | Live migration of a representative database, verification, identity sequences, foreign-key enforcement, refusals, rollback, non-empty target, secret non-disclosure |
+| Compatibility | `forgedb-migrate/tests/postgres.rs` | 11 | Live migration of a representative database, verification, identity sequences, foreign-key enforcement, refusals, rollback, non-empty target, secret non-disclosure, a migration over verified TLS and one refused for an unverifiable server |
 | Doc | `forgedb-migrate/src/lib.rs` | 1 | The documented entry point compiles |
 | Property | `forgedb-sql/tests/properties.rs` | 9 | Binding and canonicalisation invariants over generated input |
 | Unit | `forgedb-sql/tests/guard.rs` | 7 | Column defaults ForgeDB refuses, and the ones it accepts |
 | Security | `forgedb-auth/tests/logging.rs` | 2 | No credential reaches the log in a full account lifecycle |
 | Regression | `forgedb-rest/tests/hardening.rs` | 5 | The two Chunk F defects, and the cases next to them |
 | Recovery | `forgedb-db/tests/recovery.rs` | 6 | Unclean shutdown, abandoned transactions, atomic migrations, two handles |
-| CLI | `forgedb-cli/tests/cli.rs` | 19 | Every command through the real binary, including a killed server |
+| CLI | `forgedb-cli/tests/cli.rs` | 20 | Every command through the real binary, including a killed server |
 | Security | `forgedb-rest/tests/cors.rs` | 12 | Off by default, no reflection, near-miss origins, preflight contents, no credentials, CORS grants no access |
+| Security | `forgedb-rest/tests/tls.rs` | 13 | Off by default, real HTTPS, verified handshake, cleartext refused on the TLS port, every startup refusal, no key in any error |
 
-Total: 302 passing, 0 ignored. Without a PostgreSQL server, 7 of the 8 live
+Total: 329 passing, 0 ignored. Without a PostgreSQL server, 10 of the 11 live
 migration tests skip with a printed reason; the dry-run test needs no server.
+`scripts/postgres-test.sh` starts one and gives it a certificate, because the
+three TLS tests need a chain to verify rather than a server to reach.
 
 ## Compatibility testing
 

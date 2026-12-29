@@ -118,12 +118,27 @@ nothing. 29 tests across `forgedb-core/src/cors.rs`, `forgedb-cli/tests/cli.rs` 
 still has to authenticate and still meets every policy
 ([ADR-0026](DECISIONS.md)). Total: 302 tests.
 
+**Transport security** ✅ — `server.tls_certificate_path` and
+`server.tls_key_path`, both unset by default. Half a configuration is a startup
+error rather than a server quietly speaking HTTP on a port believed to be
+encrypted, and so is a missing file, a file that is not PEM, or a key that does
+not belong to its certificate. `forgedb migrate postgres --tls` encrypts the
+migration too, and verifies: there is deliberately no mode that encrypts
+without checking who is on the other end ([ADR-0027](DECISIONS.md),
+[ADR-0028](DECISIONS.md)). 27 tests, including a real migration over a verified
+connection. Total: 329 tests.
+
 ## What is not built
 
 Scope that remains deliberately absent, so nobody has to read the code to find
 out:
 
-- **No TLS.** Put a reverse proxy in front of ForgeDB, or do not expose it.
+- **No certificate reloading, and no expiry check.** ForgeDB reads the
+  certificate once, at startup: a renewal needs a restart, and an expired
+  certificate is something a client notices first.
+- **No HTTP/2, no client certificates and no HSTS.** HTTP/2 over TLS is not
+  advertised because nothing tests it; the other two are deliberate
+  ([ADR-0027](DECISIONS.md)).
 - **No CORS credentials mode, and no wildcard subdomains.** Cross-origin access
   works, but only for origins listed verbatim in `server.cors_allowed_origins`,
   and never with cookies ([ADR-0026](DECISIONS.md)).

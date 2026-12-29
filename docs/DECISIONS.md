@@ -1118,3 +1118,126 @@ asserts directly against a table with a policy. An operator with a typo gets a
 refusal at startup instead of a browser error later. An operator who genuinely
 wants a public API types `"*"` and sees a warning in the log every time the
 server starts.
+
+---
+
+## ADR-0027 — TLS is off by default, and half a configuration is a startup error
+
+**Date:** 2026-12-30 · **Status:** Accepted
+
+### Context
+
+ForgeDB served plain HTTP only. The README said so, and said to put a reverse
+proxy in front of it. That is sound advice and an incomplete answer: a single
+binary that cannot encrypt its own port is one that cannot be deployed without
+a second piece of infrastructure, and "there is no TLS" sat alongside tokens
+and whole tables of rows travelling in cleartext.
+
+### Decision
+
+`server.tls_certificate_path` and `server.tls_key_path`, both unset by default.
+
+- **Both or neither.** One without the other is refused by `Config::validate`
+  and again by `Server::bind`. The alternative is a server that starts, looks
+  configured, and serves plain HTTP on a port the operator believes is
+  encrypted — the one failure in this area that is silent.
+- **Paths live in the TOML; the key lives in its file.** This is not an
+  exception to [ADR-0001]: a path is not a secret, and the key never enters the
+  config. ForgeDB reads it at startup and never logs, prints or copies it, and
+  no error carries file contents. On Unix a key readable by anyone but its
+  owner draws a warning — a warning rather than a refusal, because the right
+  mode depends on how the deployment runs ForgeDB.
+- **Everything detectable is detected at startup.** A missing file, a file that
+  is not PEM, a certificate and key that do not belong together: all refused
+  before the port is bound, rather than at the first handshake a client makes.
+- **The provider is named, not ambient.** rustls can take its cryptography from
+  a process-global default installed by whichever dependency got there first.
+  ForgeDB passes `aws-lc-rs` explicitly. This project has already lost an
+  afternoon to an ambient provider: `jsonwebtoken` panicked at its first
+  signature because none was installed, which is why the workspace manifest
+  pins its backend by name too.
+- **`aws-lc-rs` rather than `ring`.** ring's rustls provider is deprecated for
+  having no post-quantum key exchange, and `prefer-post-quantum` turns that on
+  by default. The cost is CMake at build time, on top of the C compiler
+  `rusqlite/bundled` already required.
+- **TLS 1.2 and 1.3 only**, which is not a setting: rustls does not implement
+  1.0 or 1.1, so they cannot be re-enabled by misconfiguration.
+- **ALPN offers `http/1.1` and nothing else.** HTTP/2 over TLS would very
+  likely work, and is not advertised, because nothing here tests it and this
+  project does not claim what it has not demonstrated.
+- **No client certificates, and no HSTS.** ForgeDB authenticates with tokens,
+  and a second silent authentication mechanism is a way to be wrong twice.
+  HSTS belongs to whoever owns the domain; a `Strict-Transport-Security` header
+  from a development server pins a browser against a host the operator may want
+  back on HTTP tomorrow.
+
+Plain HTTP remains the default, and both listeners stop the same way: one
+serving implementation drives them, so their shutdown behaviour cannot drift
+apart and leave only one of them covered by the tests.
+
+### Alternatives considered
+
+- **Reverse proxy only.** Still the right answer for a fleet. It is the wrong
+  answer for one binary on one host, which is what ForgeDB is for.
+- **Fall back to HTTP when the certificate is missing.** The failure mode this
+  whole decision exists to prevent.
+- **Generate a self-signed certificate in `forgedb init`.** It would be used in
+  production. That is not a prediction; it is what happens.
+
+### Consequences
+
+A deployment can now terminate TLS in ForgeDB itself. Certificate renewal is
+the operator's business: ForgeDB reads the files once, at startup, so a renewed
+certificate needs a restart, and ForgeDB does not check expiry — the first
+thing to notice an expired certificate will be a client. Both omissions are
+listed in `SECURITY.md` rather than left to be discovered.
+
+[ADR-0001]: #adr-0001--configuration-is-toml-plus-a-fixed-set-of-environment-overrides
+
+---
+
+## ADR-0028 — The migration encrypts and verifies, or does neither
+
+**Date:** 2026-12-30 · **Status:** Accepted
+
+### Context
+
+`forgedb migrate postgres` carries every row of a database over one connection,
+and that connection was `NoTls`. On a loopback socket that is correct and
+costs nothing. Over anything else it puts the entire dataset, and the
+connection string's password, on the wire in cleartext.
+
+### Decision
+
+`--tls` encrypts the connection and verifies the server; `--tls-root-certificate
+PATH` does the same against a private certificate authority and implies
+`--tls`, because an operator who supplies a root certificate and gets a
+cleartext connection has been silently overruled.
+
+**There is deliberately no "encrypt but do not verify" mode.** PostgreSQL's
+`sslmode=require` is exactly that, and it is the setting that looks secure
+while defending against nothing: an attacker who can redirect the connection
+presents their own certificate and reads the rows as they pass. ForgeDB either
+verifies the server's identity or does not use TLS, and the migration report
+says in words which of the two happened.
+
+A private root *replaces* the public roots rather than being added to them. A
+server that should present an internal certificate has no business presenting a
+publicly-issued one.
+
+### Alternatives considered
+
+- **Honour `sslmode=` from the connection string.** Familiar, and it would mean
+  implementing `require`, whose whole purpose is the mode rejected above.
+- **Default to TLS.** It would break every existing loopback migration, and
+  loopback is where most of them run.
+
+### Consequences
+
+The report gained a `Transport:` line, so a migration that moved rows in
+cleartext says so rather than leaving it to be assumed. Tested against a
+PostgreSQL holding a real certificate — `scripts/postgres-test.sh` builds a
+small CA and signs one, because the certificate chain is the thing under test
+and a service container cannot be given one. Three tests cover it, including a
+migration that is refused because the server could not be verified, which then
+asserts the target was left empty.
