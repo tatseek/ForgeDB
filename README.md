@@ -363,7 +363,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-329 tests, including property-based suites over the binding and canonicalisation
+335 tests, including property-based suites over the binding and canonicalisation
 invariants, a log-capture test that fails if any credential reaches the log, and
 a durability test that kills a real server and checks every acknowledged row
 survived.
@@ -397,6 +397,7 @@ crates/forgedb-rls/    policy parsing, resolution, enforcement decisions
 crates/forgedb-migrate/ schema model, DDL export, transfer, verification
 crates/forgedb-rest/   routes, request parsing, response formatting
 crates/forgedb-cli/    the `forgedb` binary
+crates/forgedb-loadtest/ end-to-end load generator for a running server
 docs/                  architecture, compatibility, API, security, decisions
 examples/notes/        a worked example that is also an end-to-end test
 spikes/                runnable reproductions behind recorded decisions

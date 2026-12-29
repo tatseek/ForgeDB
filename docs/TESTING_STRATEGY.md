@@ -48,10 +48,11 @@ suite skips.
 | Regression | `forgedb-rest/tests/hardening.rs` | 5 | The two Chunk F defects, and the cases next to them |
 | Recovery | `forgedb-db/tests/recovery.rs` | 6 | Unclean shutdown, abandoned transactions, atomic migrations, two handles |
 | CLI | `forgedb-cli/tests/cli.rs` | 20 | Every command through the real binary, including a killed server |
+| Unit | `forgedb-loadtest/src/main.rs` | 6 | URL splitting, the percentile convention the published latencies use, token subject decoding |
 | Security | `forgedb-rest/tests/cors.rs` | 12 | Off by default, no reflection, near-miss origins, preflight contents, no credentials, CORS grants no access |
 | Security | `forgedb-rest/tests/tls.rs` | 13 | Off by default, real HTTPS, verified handshake, cleartext refused on the TLS port, every startup refusal, no key in any error |
 
-Total: 329 passing, 0 ignored. Without a PostgreSQL server, 10 of the 11 live
+Total: 335 passing, 0 ignored. Without a PostgreSQL server, 10 of the 11 live
 migration tests skip with a printed reason; the dry-run test needs no server.
 `scripts/postgres-test.sh` starts one and gives it a certificate, because the
 three TLS tests need a chain to verify rather than a server to reach.

@@ -980,6 +980,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "forgedb-loadtest"
+version = "0.0.1"
+dependencies = [
+ "clap",
+ "rustls",
+ "rustls-pemfile",
+ "rustls-pki-types",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
 name = "forgedb-migrate"
 version = "0.0.1"
 dependencies = [

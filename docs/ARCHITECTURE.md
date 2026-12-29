@@ -28,6 +28,7 @@ above. Cycles are prohibited.
 | Crate | Responsibility | Status |
 |---|---|---|
 | `forgedb-cli` | Argument parsing, process lifecycle, command orchestration | exists |
+| `forgedb-loadtest` | End-to-end load generator for a running server; not part of the product | exists |
 | `forgedb-rest` | Routes, request parsing, response and error formatting | exists |
 | `forgedb-auth` | Signup, login, password hashing, tokens, sessions | exists |
 | `forgedb-rls` | Policy representation, evaluation, enforcement | exists |

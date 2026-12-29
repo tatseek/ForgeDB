@@ -9,6 +9,7 @@ members = [
     "crates/forgedb-auth",
     "crates/forgedb-rest",
     "crates/forgedb-cli",
+    "crates/forgedb-loadtest",
 ]
 
 [workspace.package]
