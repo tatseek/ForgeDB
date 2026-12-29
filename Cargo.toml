@@ -4,6 +4,7 @@ members = [
     "crates/forgedb-core",
     "crates/forgedb-db",
     "crates/forgedb-sql",
+    "crates/forgedb-migrate",
     "crates/forgedb-rls",
     "crates/forgedb-auth",
     "crates/forgedb-rest",
@@ -21,6 +22,7 @@ repository = "https://github.com/tatseek/ForgeDB"
 forgedb-core = { path = "crates/forgedb-core" }
 forgedb-db = { path = "crates/forgedb-db" }
 forgedb-sql = { path = "crates/forgedb-sql" }
+forgedb-migrate = { path = "crates/forgedb-migrate" }
 forgedb-rls = { path = "crates/forgedb-rls" }
 forgedb-auth = { path = "crates/forgedb-auth" }
 forgedb-rest = { path = "crates/forgedb-rest" }
@@ -36,6 +38,7 @@ argon2 = "0.6"
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
 rand = "0.10"
 subtle = "2.6"
+tokio-postgres = "0.7"
 clap = { version = "4", features = ["derive", "env"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }

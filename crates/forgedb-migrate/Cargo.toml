@@ -1,0 +1,26 @@
+[package]
+name = "forgedb-migrate"
+description = "Migration of a ForgeDB database to PostgreSQL: schema translation, data transfer and validation."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+forgedb-db = { workspace = true }
+forgedb-sql = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-postgres = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+forgedb-core = { workspace = true }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

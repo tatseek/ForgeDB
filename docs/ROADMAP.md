@@ -67,15 +67,24 @@ dedicated negative suites for forged and expired tokens, refresh replay, policy
 bypass attempts and malformed policies. Documented in `AUTH_DESIGN.md`,
 `RLS_DESIGN.md` and ADRs 0011–0017.
 
-### Chunk E — PostgreSQL migration
+### Chunk E — PostgreSQL migration ✅ complete
 
 Spec phase 7. Engine-neutral schema model, DDL export, data export and import,
 validation (row counts, primary-key uniqueness, foreign-key integrity, null
 counts, checksums), and the migration report.
 
-*Exit criteria:* a representative fixture database migrated to PostgreSQL in a
-container and validated, with a report that states unsupported objects
-explicitly.
+*Exit criteria, all met:* a representative fixture database — every supported
+type, single and composite keys, an identity column, foreign keys, indexes,
+quoted identifiers, a table with no primary key — migrated to PostgreSQL 17.12
+in a container and compared row by row against the source; a report that names
+every unsupported object and every widening, and carries no connection string.
+226 tests, 8 of them against a live server, which skip with a printed reason
+rather than passing quietly when none is configured. Documented in
+`MIGRATION_DESIGN.md` and ADRs 0018–0021.
+
+Verification earned its keep on its first run against a real server, catching an
+ordering bug that made a sound migration look corrupt
+([ADR-0021](DECISIONS.md)).
 
 ### Chunk F — CLI, hardening and release
 

@@ -11,8 +11,8 @@ and validated path to PostgreSQL.
 > **Experimental — pre-release.** Today ForgeDB runs a persistent embedded
 > SQLite database with schema migrations, full CRUD over a PostgREST-shaped
 > query grammar, a PostgreSQL-facing type mapping verified against a real
-> PostgreSQL instance, email-and-password authentication, and row-level
-> security.
+> PostgreSQL instance, email-and-password authentication, row-level security,
+> and a one-command migration to PostgreSQL that verifies every row it moved.
 >
 > **It has not been audited, and there is no TLS.** ForgeDB binds loopback by
 > default; put a reverse proxy in front of it or do not expose it. See
@@ -27,7 +27,8 @@ and validated path to PostgreSQL.
 ## Requirements
 
 - Rust stable 1.101 or newer
-- A C toolchain (needed from Chunk B onward: SQLite is compiled from source)
+- A C toolchain: SQLite is compiled from source
+- Docker, only to run the PostgreSQL compatibility tests
 
 ## Build and run
 
@@ -168,6 +169,54 @@ Boolean composition (`and`/`or`/`not`), bulk insert, upsert, resource embedding,
 rows. These are absent rather than half-working: an unsupported request shape
 returns an actionable error instead of being guessed at.
 
+## Growing out of SQLite
+
+The embedded database is a starting point, not a trap.
+
+```bash
+export FORGEDB_POSTGRES_URL='postgres://user:pass@host/db'
+forgedb migrate postgres --dry-run     # the plan, and the DDL, contacting nothing
+forgedb migrate postgres               # the real thing
+```
+
+The migration creates the schema, moves every row, adds the foreign keys and
+indexes, and advances identity sequences past the imported keys — all inside
+**one transaction**, so a failure leaves the target as empty as it found it.
+
+Then it proves the move. Every row is read back out of *both* databases and
+compared: row counts, contents, NULLs per column, primary-key uniqueness.
+Floats are compared as IEEE-754 bits, not as printed decimals, because a value
+that round-tripped through a decimal string and came back one ulp different is
+exactly what a weaker check misses.
+
+Anything that cannot be translated faithfully — a view, a trigger, a generated
+column, a `CHECK` constraint, a column type outside the mapping — **stops the
+migration** and is named in the report. `--allow-unsupported` proceeds and lists
+every omission. The alternative, migrating what fits and mentioning the rest at
+the end, produces a target that looks complete and is not.
+
+```
+Target: PostgreSQL 17.12 on x86_64-pc-linux-musl …
+Status: applied and verified
+
+Tables
+------
+  comments          2 row(s) copied  verified, ordered digest 465d3baf21e287f5
+  posts             3 row(s) copied  verified, ordered digest a68ab5b58c76cb26
+
+  5 row(s) across 2 table(s); 1 foreign key(s) validated, 1 index(es) created
+```
+
+`--report <path>` writes the same thing as JSON; `--schema-sql <path>` writes
+the DDL alone. The connection string appears in none of them, nor in any log
+line or error.
+
+Two things the migration does **not** move: ForgeDB's own accounts, sessions and
+policies, and your access control. A migrated database is unprotected until you
+write its policies in PostgreSQL's terms.
+
+Details in [`docs/MIGRATION_DESIGN.md`](docs/MIGRATION_DESIGN.md).
+
 ## Configuration
 
 Optional `forgedb.toml` in the working directory; see the commented example at
@@ -192,12 +241,13 @@ the repository root. Precedence is defaults < file < environment.
 | `log.filter` | `FORGEDB_LOG_FILTER` | `info` |
 | `log.json` | `FORGEDB_LOG_JSON` | `false` |
 
-Two secrets are environment-only and have no config-file equivalent:
+These secrets are environment-only and have no config-file equivalent:
 
 | Variable | Effect if unset |
 |---|---|
 | `FORGEDB_JWT_SECRET` | an ephemeral key is used, with a warning; every restart signs everyone out |
 | `FORGEDB_SERVICE_ROLE_KEY` | the service role is unavailable and policy cannot be bypassed |
+| `FORGEDB_POSTGRES_URL` | `forgedb migrate postgres` needs `--url` instead |
 
 `RUST_LOG` overrides `log.filter`. The config file path itself comes from
 `--config` or `FORGEDB_CONFIG`.
@@ -212,6 +262,15 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
+226 tests. Eight of them migrate into a real PostgreSQL server; without one they
+**skip with a printed reason** rather than passing quietly. To run them:
+
+```bash
+eval "$(./scripts/postgres-test.sh)"   # starts postgres:17-alpine, needs Docker
+cargo test -p forgedb-migrate
+./scripts/postgres-test.sh stop
+```
+
 ## Layout
 
 ```
@@ -220,11 +279,12 @@ crates/forgedb-db/     connection pool, transactions, migrations, schema
 crates/forgedb-sql/    query grammar, type mapping, SQL generation
 crates/forgedb-auth/   passwords, access tokens, sessions
 crates/forgedb-rls/    policy parsing, resolution, enforcement decisions
+crates/forgedb-migrate/ schema model, DDL export, transfer, verification
 crates/forgedb-rest/   routes, request parsing, response formatting
 crates/forgedb-cli/    the `forgedb` binary
 docs/                  architecture, compatibility, API, security, decisions
 spikes/                runnable reproductions behind recorded decisions
-scripts/               PostgreSQL fixture capture
+scripts/               PostgreSQL fixture capture and a test server
 ```
 
 Crates are created when they have working functionality, not ahead of need. See
@@ -243,6 +303,7 @@ the dependency rules.
 | [RLS_DESIGN.md](docs/RLS_DESIGN.md) | The policy grammar, enforcement, and how it fails closed |
 | [SECURITY.md](docs/SECURITY.md) | Implemented controls, trade-offs, and what is absent |
 | [TESTING_STRATEGY.md](docs/TESTING_STRATEGY.md) | Suites, conventions, commands |
+| [MIGRATION_DESIGN.md](docs/MIGRATION_DESIGN.md) | How the PostgreSQL migration works, and how it is proven |
 | [ROADMAP.md](docs/ROADMAP.md) | Milestones and exit criteria |
 | [DECISIONS.md](docs/DECISIONS.md) | Decision records, including the driver choice |
 

@@ -1,0 +1,215 @@
+# PostgreSQL migration design
+
+ForgeDB's promise is that the embedded database you start on is not a trap. This
+document describes how a ForgeDB SQLite database becomes a PostgreSQL database,
+and — more importantly — how the result is *proved* rather than asserted.
+
+Implementation: `crates/forgedb-migrate`. Driven by `forgedb migrate postgres`.
+
+---
+
+## Three rules
+
+Everything below follows from three decisions, each with its own record.
+
+1. **Nothing is guessed.** An object the translator does not understand stops
+   the migration with its name and the reason. It is never approximated, never
+   silently dropped. ([ADR-0018](DECISIONS.md))
+2. **Nothing lands unverified.** Schema, data, constraints, indexes *and* the
+   row-by-row comparison all happen inside one PostgreSQL transaction. A
+   migration that fails any check leaves the target exactly as empty as it found
+   it. ([ADR-0019](DECISIONS.md))
+3. **The engine-neutral model is the seam.** Introspection produces a
+   `SchemaModel` that knows nothing about either engine's syntax; DDL
+   generation, transfer and verification all read it. A second target would be
+   a new consumer of the model, not a second translator.
+
+---
+
+## The four waves
+
+```
+1. tables        CREATE TABLE, primary keys, unique constraints, identity
+2. data          every row, in batches, as text the target parses itself
+3. foreign keys  ALTER TABLE ... ADD CONSTRAINT
+4. indexes       CREATE INDEX, then the identity sequences
+```
+
+Foreign keys are added **after** the data, which buys two things at once. The
+transfer needs no topological ordering — tables go across in any order, and a
+child may arrive before its parent. And PostgreSQL validates every existing row
+as it accepts each constraint, so *the schema step is the referential-integrity
+check*. There is no separate orphan scan to write, and none to get wrong.
+
+Identity sequences are advanced last, past the largest key imported:
+
+```sql
+SELECT setval(pg_get_serial_sequence('"posts"', 'id'),
+              COALESCE((SELECT MAX("id") FROM "posts"), 0) + 1, false);
+```
+
+Without it the first insert that omits the key collides with row 1.
+
+---
+
+## Reading the source
+
+SQLite's schema is read through its table-valued pragma functions —
+`pragma_table_xinfo`, `pragma_foreign_key_list`, `pragma_index_list`,
+`pragma_index_xinfo` — which accept the table name as a **bound parameter**.
+Nothing in the introspection path concatenates an identifier into SQL.
+
+`_forgedb_*` tables are excluded and named in the report under *Not included*.
+They hold accounts, sessions and policies: the server's state, not the
+operator's data, and their shape means nothing to whatever runs on PostgreSQL.
+
+### What stops a migration
+
+| Refused | Why |
+|---|---|
+| A column type outside the mapping | Guessing a type guesses the data |
+| Views, triggers, virtual tables | No faithful translation exists |
+| Generated columns, `CHECK` constraints | The expression grammar is not translated |
+| Expression and partial indexes | Same |
+| Non-default collations | Ordering would change silently |
+| A default that is not a literal | `DEFAULT (some_function())` means something else on the target |
+
+`--allow-unsupported` proceeds anyway and lists every omission in the report.
+It is a deliberate choice an operator makes with the list in front of them, not
+a default. The alternative — migrating what fits and mentioning the rest at the
+end — produces a target that *looks* complete and is not.
+
+### Type mapping
+
+Matching is on the declared type, case-insensitively, ignoring any `(n)`.
+
+| Declared in the source | PostgreSQL | Note |
+|---|---|---|
+| `TEXT`, `CITEXT`, `NAME` | `TEXT` | |
+| `VARCHAR(n)`, `CHARACTER VARYING`, `CHAR(n)`, `CHARACTER` | `TEXT` | A length limit is dropped, and noted |
+| `BIGINT`, `INT8`, `BIGSERIAL` | `BIGINT` | |
+| `INTEGER`, `INT`, `INT4`, `SMALLINT`, `INT2`, `SERIAL`, `SMALLSERIAL` | `BIGINT` | Widened, and noted: SQLite stores every integer as 64-bit, so a narrower target could reject a value the source holds |
+| `DOUBLE PRECISION`, `FLOAT8`, `DOUBLE` | `DOUBLE PRECISION` | |
+| `REAL`, `FLOAT4`, `FLOAT` | `DOUBLE PRECISION` | Widened, and noted |
+| `BOOLEAN`, `BOOL` | `BOOLEAN` | 0/1 becomes `false`/`true` |
+| `UUID` | `UUID` | |
+| `JSON` | `JSON` | |
+| `JSONB` | `JSONB` | Distinct from `JSON` on the target, as in PostgreSQL |
+| `TIMESTAMPTZ`, `TIMESTAMP WITH TIME ZONE` | `TIMESTAMPTZ` | |
+| `TIMESTAMP`, `TIMESTAMP WITHOUT TIME ZONE`, `DATETIME` | `TIMESTAMP` | |
+| `DATE` | `DATE` | |
+| `BLOB`, `BYTEA` | `BYTEA` | |
+
+Anything else is an unsupported column type and stops the migration.
+
+Every widening is reported as a note, because a widening is a fact about the
+target an operator may care about even though it loses nothing.
+
+An `INTEGER PRIMARY KEY` — SQLite's rowid alias, which assigns itself when the
+insert omits it — becomes `BIGINT GENERATED BY DEFAULT AS IDENTITY`. Losing that
+would turn every later insert into a not-null violation.
+
+---
+
+## Moving the rows
+
+Values cross as **text**, bound as parameters and cast twice:
+
+```sql
+INSERT INTO "posts" ("id", "created") VALUES ($1::text::bigint, $2::text::timestamptz)
+```
+
+The first cast tells `tokio-postgres` to infer the parameter as text, so no
+client-side type inference is involved. The second hands the string to
+PostgreSQL's own input function. The target parses its own literals; ForgeDB
+does not reimplement that, and cannot get it subtly wrong.
+
+Batches are bounded by both rows (1000 read at a time) and PostgreSQL's limit of
+65,535 parameters per statement, so a wide table degrades to fewer rows per
+statement rather than failing.
+
+---
+
+## Proving it arrived
+
+Counting rows is not evidence. Verification reads **every row back out of both
+databases**, renders each value through a form chosen to be byte-identical
+across the two engines, and compares digests. Per table it records:
+
+- row counts on both sides;
+- a digest of every row's contents;
+- NULL counts per column on both sides;
+- that the primary key holds no duplicates on the target.
+
+Three details make the comparison trustworthy rather than merely plausible.
+
+**Floats are compared as bits.** `encode(float8send(col), 'hex')` on the target
+against the source's IEEE-754 bits. A value that round-tripped through a decimal
+string and came back one ulp different fails here; comparing rendered decimals
+would not catch it.
+
+**Two digests, because two situations.** A table with a primary key has a total
+order both engines agree on, so rows are hashed in sequence and the digest
+covers order as well as contents. A table *without* one has no such order — and
+ordering by every column is not dependable when one is `json`, which PostgreSQL
+cannot sort at all. Those tables get an additive digest: each row is hashed and
+the hashes are summed, so order stops mattering while a duplicated row still
+changes the total.
+
+**The two sides are ordered the same way.** Three differences had to be closed:
+
+- text sorts by the database collation in PostgreSQL and by bytes in SQLite, so
+  text columns are ordered `COLLATE "C"`;
+- ascending order puts NULLs last in PostgreSQL and first in SQLite, so every
+  term carries `NULLS FIRST`;
+- every ordering term is **qualified with the table name**. The projection
+  renders each column through a cast such as `"id"::text`, whose output column
+  PostgreSQL still calls `id`; a bare `ORDER BY "id"` matches that *output*
+  column and sorts 1, 42, 7 where SQLite sorts 1, 7, 42. This was a real bug,
+  found by `postgres.rs::an_identity_column_continues_from_where_the_source_left_off`
+  and pinned by `verify::tests::ordering_terms_name_the_stored_column_not_the_projection`.
+
+A row with a NULL in a primary-key column — which SQLite permits and PostgreSQL
+does not — is caught before the transfer starts and reported as a sentence
+naming the column and the count, rather than surfacing as a constraint error
+from somewhere inside a batch insert.
+
+---
+
+## The report
+
+Every run prints one, and `--report <path>` writes the same thing as JSON. It
+states, per table, rows moved and the verification verdict; then unsupported
+objects, notes, and ForgeDB's own excluded tables. `--schema-sql <path>` writes
+the DDL on its own, for review or for applying by hand.
+
+A dry run contacts no target at all. It still introspects, renders the DDL and
+**counts the rows on the source**, and its summary reads *to copy* and *to
+validate* rather than *copied* and *validated* — a plan should not read like a
+receipt.
+
+---
+
+## The connection string
+
+`--url` accepts one, `FORGEDB_POSTGRES_URL` is the better way to supply it, and
+a command line is visible to every process on the machine. The URL is passed
+straight to the driver and is **never logged, never stored in the report, and
+never included in an error**. `Target`'s hand-written `Debug` prints only the
+server version. Pinned by `postgres.rs::the_report_never_carries_the_connection_string`.
+
+---
+
+## Running the tests
+
+The live suite needs a server and skips — loudly, with a printed reason — when
+`FORGEDB_TEST_POSTGRES_URL` is unset. A compatibility claim that silently stops
+being tested is worse than no claim.
+
+```sh
+eval "$(./scripts/postgres-test.sh)"   # starts postgres:17-alpine on 55433
+cargo test -p forgedb-migrate
+./scripts/postgres-test.sh stop
+```
+
+CI runs the same suite against a PostgreSQL service container on Linux.

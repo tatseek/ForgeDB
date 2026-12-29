@@ -1,9 +1,9 @@
 //! The `forgedb` binary.
 //!
 //! Command handlers orchestrate services and must stay free of business logic.
-//! Only commands backed by working functionality are exposed; this milestone
-//! ships `start` alone.
+//! Only commands backed by working functionality are exposed.
 
+mod migrate;
 mod shutdown;
 mod start;
 
@@ -33,6 +33,16 @@ struct Cli {
 enum Command {
     /// Run the ForgeDB HTTP server in the foreground.
     Start(start::StartArgs),
+
+    /// Migrate this database to another engine.
+    #[command(subcommand)]
+    Migrate(MigrateTarget),
+}
+
+#[derive(Debug, Subcommand)]
+enum MigrateTarget {
+    /// Copy the schema and every row into a PostgreSQL database.
+    Postgres(migrate::MigrateArgs),
 }
 
 fn main() -> ExitCode {
@@ -62,6 +72,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     match cli.command {
         Command::Start(args) => runtime.block_on(start::run(config, args))?,
+        Command::Migrate(MigrateTarget::Postgres(args)) => {
+            runtime.block_on(migrate::run(config, args))?;
+        }
     }
     Ok(())
 }

@@ -708,3 +708,149 @@ alone select from them.
 An upgrade that changes an internal table is caught by the same drift check as
 any other migration. Tested by
 `auth.rs::the_auth_tables_are_not_reachable_through_the_data_api`.
+
+---
+
+## ADR-0018 — An object that cannot be translated stops the migration
+
+**Date:** 2026-12-29 · **Status:** Accepted
+
+### Context
+
+A SQLite database can hold things PostgreSQL has no faithful equivalent for, or
+that ForgeDB's translator does not understand: views, triggers, virtual tables,
+generated columns, `CHECK` constraints, expression and partial indexes,
+non-default collations, defaults that are expressions rather than literals, and
+column types outside the mapping. Something has to happen when one appears.
+
+### Decision
+
+The migration refuses, naming every object and why. `--allow-unsupported`
+proceeds and lists every omission in the report, so skipping is a choice an
+operator makes with the list in front of them rather than a default.
+
+### Alternatives considered
+
+- **Migrate what fits and summarise the rest at the end.** This is what most
+  tools do, and it produces a target that *looks* complete. The operator
+  discovers the gap when an application misbehaves in production, not when the
+  migration runs.
+- **Best-effort translation of expressions.** A `CHECK` constraint or a
+  generated column that means something slightly different on the target is
+  worse than one that is absent, because absence is visible.
+
+### Consequences
+
+A database with a single view cannot be migrated without a flag. That is the
+intended friction: the operator has to decide what happens to the view. Tested
+by `postgres.rs::unsupported_objects_stop_the_migration_by_default`.
+
+---
+
+## ADR-0019 — Schema, data, constraints and verification are one transaction
+
+**Date:** 2026-12-29 · **Status:** Accepted
+
+### Context
+
+A half-migrated database is the worst possible outcome, because it looks like a
+database. An operator who points an application at one finds out which tables
+arrived by watching queries fail.
+
+### Decision
+
+Everything from `CREATE TABLE` to the last digest comparison runs inside one
+PostgreSQL transaction. PostgreSQL's DDL is transactional, so a failure anywhere
+— including a verification mismatch — rolls the target back to empty. The target
+is also checked up front: a migration into a database that already holds one of
+the tables is refused before the transaction opens.
+
+### Alternatives considered
+
+- **A transaction per table.** Cheaper on a large database, and leaves exactly
+  the half-migrated state this decision exists to prevent.
+- **Verify after committing.** The report would then say the data is wrong and
+  the data would still be there.
+
+### Consequences
+
+A very large migration holds one transaction for its duration, which on a busy
+target delays vacuum and holds locks. ForgeDB's scale — an embedded SQLite
+database being promoted — makes that an acceptable trade; a tool for terabyte
+migrations would decide differently. Tested by
+`postgres.rs::a_failure_leaves_the_target_untouched` and
+`postgres.rs::a_target_that_already_holds_the_table_is_refused`.
+
+---
+
+## ADR-0020 — Foreign keys are added after the data, not before
+
+**Date:** 2026-12-29 · **Status:** Accepted
+
+### Context
+
+Transferring tables with foreign keys already in place requires inserting
+parents before children, which means a topological sort of the schema — and a
+cycle, which SQLite permits, has no valid order at all.
+
+### Decision
+
+Tables are created without their foreign keys, every row is transferred in any
+order, and the constraints are added afterwards with `ALTER TABLE`.
+
+### Consequences
+
+Two problems disappear together. The transfer needs no ordering and handles
+cyclic references without special cases. And because PostgreSQL validates every
+existing row as it accepts each constraint, *adding the constraints is the
+referential-integrity check* — there is no separate orphan scan to write and
+none to get wrong. A source holding an orphaned row fails the `ALTER TABLE`, and
+the whole migration rolls back by ADR-0019. Tested by
+`postgres.rs::foreign_keys_are_enforced_on_the_target`.
+
+---
+
+## ADR-0021 — The transfer is verified by digesting both sides, not by counting
+
+**Date:** 2026-12-29 · **Status:** Accepted
+
+### Context
+
+The specification requires validating row counts, primary-key uniqueness,
+foreign-key integrity, null counts and checksums. Counts and uniqueness are
+cheap and prove little: a column that lost its fractional seconds, or a float
+that round-tripped through a decimal string and came back one ulp different,
+passes every count.
+
+### Decision
+
+Every row is read back out of **both** databases, each value rendered through a
+form chosen to be byte-identical across the two engines, and the results
+digested and compared. Floats are compared as IEEE-754 bits
+(`encode(float8send(col), 'hex')`), `bytea` as hex, timestamps through `to_json`
+— the rendering already pinned against a real PostgreSQL server by the Chunk C
+parity fixtures. JSON is normalised first, because `jsonb` reordering keys is a
+documented difference rather than a transfer failure.
+
+A table with a primary key gets an ordered digest, covering row order as well as
+contents. A table without one gets an additive digest — each row hashed, the
+hashes summed — because such a table has no order both engines agree on, and
+ordering by every column is not dependable when one is `json`, which PostgreSQL
+cannot sort at all. A duplicated row still changes the sum.
+
+### Alternatives considered
+
+- **Counts and checksums of a sample.** Cheaper, and the migration either
+  happened correctly or it did not; a sample cannot tell you which.
+- **Comparing rendered decimals for floats.** Readable in a failure message,
+  and blind to exactly the one-ulp drift worth catching.
+
+### Consequences
+
+Verification costs a full read of both databases and can be turned off with
+`--no-verify`, which the help text describes as reporting what the migration did
+rather than that it was correct. The ordering required to make the two sides
+comparable is subtle — text `COLLATE "C"`, `NULLS FIRST`, and ordering terms
+qualified with the table name so they cannot bind to a cast's output column —
+and that last point was a real bug this verification caught in its own first
+run. See `MIGRATION_DESIGN.md`.

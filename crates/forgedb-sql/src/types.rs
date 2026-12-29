@@ -384,7 +384,7 @@ fn canonical_timestamp(input: &str) -> Option<String> {
 /// PostgreSQL omits the fraction when it is zero and trims trailing zeros
 /// otherwise, so `.500000` is written `.5`. Anything that does not match the
 /// stored shape is passed through untouched rather than mangled.
-fn render_timestamp(stored: &str) -> String {
+pub fn render_timestamp(stored: &str) -> String {
     let Some((head, zone)) = stored.split_once('+') else {
         return stored.to_owned();
     };
@@ -464,7 +464,7 @@ fn shift_to_utc(
 }
 
 /// Renders bytes as PostgreSQL's default `bytea_output = hex` form.
-fn encode_hex(bytes: &[u8]) -> String {
+pub fn encode_hex(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2 + 2);
     out.push_str("\\x");
     for byte in bytes {

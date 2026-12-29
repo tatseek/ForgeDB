@@ -14,8 +14,10 @@ path = "src/main.rs"
 [dependencies]
 forgedb-core = { workspace = true }
 forgedb-db = { workspace = true }
+forgedb-migrate = { workspace = true }
 forgedb-rest = { workspace = true }
 clap = { workspace = true }
+serde_json = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 

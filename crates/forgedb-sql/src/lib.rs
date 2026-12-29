@@ -30,4 +30,4 @@ pub use build::{Statement, build_delete, build_insert, build_select, build_updat
 pub use error::QueryError as Error;
 pub use error::{QueryError, Result};
 pub use parse::parse_query;
-pub use types::{LogicalType, from_json, to_json};
+pub use types::{LogicalType, encode_hex, from_json, render_timestamp, to_json};

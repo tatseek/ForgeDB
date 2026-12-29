@@ -1,6 +1,6 @@
 # Architecture
 
-> Status: describes what exists today (Chunk A) and the boundaries planned for
+> Status: describes what exists today (Chunk E) and the boundaries planned for
 > later milestones. Sections marked **planned** are not implemented; do not cite
 > them as working behaviour.
 
@@ -31,7 +31,7 @@ above. Cycles are prohibited.
 | `forgedb-rest` | Routes, request parsing, response and error formatting | exists |
 | `forgedb-auth` | Signup, login, password hashing, tokens, sessions | exists |
 | `forgedb-rls` | Policy representation, evaluation, enforcement | exists |
-| `forgedb-migrate` | Schema/data export, PostgreSQL translation, validation | planned |
+| `forgedb-migrate` | Schema/data export, PostgreSQL translation, validation | exists |
 | `forgedb-sql` | Query grammar, type mapping, SQL generation | exists |
 | `forgedb-db` | Database abstraction, connection lifecycle, SQLite adapter | exists |
 | `forgedb-core` | Configuration, errors, telemetry, shared domain types | exists |

@@ -11,7 +11,9 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-CI runs all three on Linux and Windows, plus a release build.
+CI runs all three on Linux and Windows, plus a release build. A second job runs
+the migration suite against a PostgreSQL service container, and fails if that
+suite skips.
 
 ## Current coverage
 
@@ -32,8 +34,14 @@ CI runs all three on Linux and Windows, plus a release build.
 | Security | `forgedb-rls/tests/policy.rs` | 18 | Every fail-closed branch, permissive combination, `auth.*` resolution, `USING` vs `WITH CHECK`, grammar refusals, quote handling |
 | Security | `forgedb-rest/tests/auth.rs` | 16 | Signup, sign-in, enumeration parity, refresh rotation and replay, logout, recovery, reset, rate limiting, internal-table lockout, forged and tampered tokens |
 | Security | `forgedb-rest/tests/rls.rs` | 14 | Per-caller visibility, cross-account read/update/delete attempts, `WITH CHECK` rollback, service-role bypass and near-miss keys, locked tables, broken policies |
+| Unit | `forgedb-migrate/src/verify.rs` | 5 | Target ordering: qualified terms, byte collation, `NULLS FIRST`, NULL vs empty string |
+| Unit | `forgedb-migrate/tests/schema.rs` | 22 | Introspection, type mapping and widenings, every refusal, DDL generation, identity detection, quoting |
+| Unit | `forgedb-migrate/tests/values.rs` | 11 | Value rendering both ways: NULLs, booleans, bytes, float bits, non-finite floats, timestamps, JSON canonicalisation |
+| Compatibility | `forgedb-migrate/tests/postgres.rs` | 8 | Live migration of a representative database, verification, identity sequences, foreign-key enforcement, refusals, rollback, non-empty target, secret non-disclosure |
+| Doc | `forgedb-migrate/src/lib.rs` | 1 | The documented entry point compiles |
 
-Total: 179 passing, 0 ignored.
+Total: 226 passing, 0 ignored. Without a PostgreSQL server, 7 of the 8 live
+tests skip with a printed reason; the dry-run test needs no server.
 
 ## Compatibility testing
 
@@ -54,6 +62,27 @@ Docker; re-run the script when the type mapping changes.
 Deliberate deviations are not allowed to hide. `postgres_parity.rs` fails both
 when an undocumented difference appears **and** when a documented one silently
 disappears, so the list stays honest in both directions.
+
+The PostgreSQL **migration** is tested against a live server rather than a
+fixture, because the claim is about what a real server accepts and returns:
+
+```bash
+eval "$(./scripts/postgres-test.sh)"   # starts postgres:17-alpine on 55433
+cargo test -p forgedb-migrate
+./scripts/postgres-test.sh stop
+```
+
+Without `FORGEDB_TEST_POSTGRES_URL` each of those tests prints `SKIPPED <name>:
+<reason>` and returns. A compatibility claim that silently stops being tested is
+worse than no claim — which is why CI's migration job does not merely set the
+variable, it greps the output for `SKIPPED` and fails if it finds one. A green
+job that tested nothing is the failure mode worth guarding against.
+
+That suite is also where the strategy paid for itself. The row-by-row
+verification caught an ordering bug in its own first run against a real server —
+`ORDER BY "id"` binding to a cast's output column, so the two sides were
+compared in different orders. Row counts, null counts and primary-key uniqueness
+all passed. Only the digests disagreed.
 
 ## Conventions
 

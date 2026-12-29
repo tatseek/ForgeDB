@@ -50,6 +50,12 @@
 | Auth routes rate-limited per client address | `ratelimit::RateLimiter` | `auth.rs::auth_routes_are_rate_limited` |
 | Key material absent from `Debug` output | `TokenSigner`, `ServiceRoleKey` | `secrets.rs::debug_output_never_carries_key_material` |
 | Auth tables unreachable through the data API | `_forgedb_` filter | `auth.rs::the_auth_tables_are_not_reachable_through_the_data_api` |
+| Migration target URL absent from the report, logs and errors | `forgedb-migrate::target` | `postgres.rs::the_report_never_carries_the_connection_string` |
+| Migration binds every transferred value as a parameter | `transfer::insert_chunk` | `postgres.rs::a_representative_database_migrates_and_verifies` |
+| Migration introspection binds table names as parameters | `pragma_*` table-valued functions | `postgres.rs::a_representative_database_migrates_and_verifies` (the fixture holds a table named `od"d`) |
+| Generated DDL quotes identifiers and doubles embedded quotes | `ddl::quote` | `schema.rs::ddl_quotes_identifiers_and_doubles_embedded_quotes` |
+| A failed migration leaves the target empty, not half-written | one transaction; [ADR-0019](DECISIONS.md) | `postgres.rs::a_failure_leaves_the_target_untouched` |
+| A migration into a non-empty target is refused | `run::migrate` | `postgres.rs::a_target_that_already_holds_the_table_is_refused` |
 
 ## Secret handling
 
@@ -58,7 +64,11 @@ TOML schema has no field for them, and `deny_unknown_fields` means adding one by
 hand is a load error rather than a silent success. No code path formats a secret
 into a log line, an error message or a startup banner.
 
-Connection strings will never be printed, including on failure.
+Connection strings are never printed, including on failure. The PostgreSQL
+migration target is passed straight to the driver; `Target`'s hand-written
+`Debug` prints only the server version, and the URL appears in no log line, no
+error and no field of the report. A test asserts the report — the artefact most likely to
+be pasted into an issue — contains neither the host nor the password.
 
 Three environment variables carry secrets. None has a TOML equivalent.
 
@@ -66,6 +76,11 @@ Three environment variables carry secrets. None has a TOML equivalent.
 | --- | --- |
 | `FORGEDB_JWT_SECRET` | an ephemeral random key is used, with a loud warning; every restart signs everyone out |
 | `FORGEDB_SERVICE_ROLE_KEY` | the service role is unavailable and every presented key is refused |
+| `FORGEDB_POSTGRES_URL` | `forgedb migrate postgres` requires `--url` instead |
+
+`--url` exists because a flag is sometimes the only option, but the help text
+says to prefer the variable: an argument is visible in the process list to every
+other user on the machine. Shell history keeps it too.
 
 `TokenSigner` and `ServiceRoleKey` have hand-written `Debug` implementations that
 print no key material, and a test asserts it.
@@ -98,6 +113,12 @@ Absent, and relevant to anyone considering otherwise:
   (`RLS_DESIGN.md` lists the full set of omissions).
 - No audit log of who read or changed what.
 - No rate limiting on the data API.
+- No TLS to the migration target. `tokio-postgres` is used with `NoTls`, so
+  migrate over a trusted network or a local socket, not the open internet.
+- The migration moves data, not access control. ForgeDB's accounts, sessions
+  and RLS policies stay behind, and PostgreSQL's own row-level security is not
+  configured for you: a migrated database is **unprotected** until you write
+  its policies in PostgreSQL's terms.
 
 These rules apply to everything already built and are non-negotiable:
 

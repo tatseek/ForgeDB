@@ -16,12 +16,18 @@ Status values:
 
 ## Current state
 
-As of Chunk C, ForgeDB has a persistent embedded database, schema migrations,
-full CRUD over a PostgREST-shaped query grammar, and a PostgreSQL-facing type
-mapping verified against a real PostgreSQL instance.
+As of Chunk E, ForgeDB has a persistent embedded database, schema migrations,
+full CRUD over a PostgREST-shaped query grammar, a PostgreSQL-facing type
+mapping verified against a real PostgreSQL instance, password-based
+authentication with rotating refresh tokens, row-level security enforced on
+every data route, and a verified migration to PostgreSQL.
 
-There is still **no authentication and no row-level security**: any caller can
-read and write any user table, which is why ForgeDB binds loopback by default.
+A table with no policy is **unrestricted**: row-level security is opt in, per
+table, through a migration. Until a project enables it, any caller can read and
+write that table — which is why ForgeDB binds loopback by default.
+
+Not yet built (Chunk F): `init`, `status`, `reset` and `inspect` commands,
+property and fuzz suites, benchmarks, and the example application.
 
 ### Reference evidence
 
@@ -213,10 +219,77 @@ integer column rejects `1.5`, `true`, `"42"` and values above `i64::MAX`; a
 
 The full grammar and the reasoning are in `RLS_DESIGN.md`.
 
-## Migration to PostgreSQL — all Planned
+## Migration to PostgreSQL
 
-Schema export, data export, import, and validation of row counts, primary-key
-uniqueness, foreign-key integrity, null counts and checksums.
+`forgedb migrate postgres`. Design and rationale in
+[`MIGRATION_DESIGN.md`](MIGRATION_DESIGN.md); decisions in ADRs 0018–0021.
+
+Every row below is exercised against **PostgreSQL 17.12** in a container by
+`crates/forgedb-migrate/tests/postgres.rs`, which skips with a printed reason
+when `FORGEDB_TEST_POSTGRES_URL` is unset rather than passing quietly. CI runs
+it against a service container on Linux.
+
+### Schema
+
+| Capability | Status | Test | Notes |
+|---|---|---|---|
+| Tables, columns, nullability | Supported | `a_representative_database_migrates_and_verifies` | |
+| Single and composite primary keys | Supported | `a_representative_database_migrates_and_verifies` | |
+| `UNIQUE` constraints and plain indexes | Supported | `a_representative_database_migrates_and_verifies` | |
+| `INTEGER PRIMARY KEY` → identity column | Supported | `an_identity_column_continues_from_where_the_source_left_off` | Sequence advanced past the largest imported key |
+| Foreign keys, with `ON DELETE`/`ON UPDATE` | Supported | `foreign_keys_are_enforced_on_the_target` | Added after the data ([ADR-0020](DECISIONS.md)) |
+| Column defaults both engines spell alike | Supported | `schema.rs::the_defaults_both_engines_spell_alike_survive_and_the_rest_are_refused` | Literals, `CURRENT_TIMESTAMP`, `CURRENT_DATE`, `CURRENT_TIME` |
+| Boolean defaults | Supported | `schema.rs::a_boolean_default_is_translated_out_of_sqlites_spelling` | SQLite's `0`/`1` become `FALSE`/`TRUE` |
+| Descending indexes | Partial | `schema.rs::a_descending_index_is_created_ascending_and_the_difference_is_noted` | Created ascending, and noted; PostgreSQL scans backwards just as readily |
+| Identifiers needing quotes | Supported | `a_representative_database_migrates_and_verifies` | Including embedded `"` |
+| ForgeDB's own `_forgedb_*` tables | Excluded | `schema.rs::forgedbs_own_tables_are_excluded_and_said_so` | Named in the report |
+| Views, triggers, virtual tables | **Refused** | `unsupported_objects_stop_the_migration_by_default` | `--allow-unsupported` to skip and list |
+| Generated columns | **Refused** | `schema.rs::generated_columns_are_refused` | The expression grammar is not translated |
+| `CHECK` constraints | **Refused** | `schema.rs::views_triggers_and_check_constraints_are_reported` | Same |
+| Expression indexes | **Refused** | `schema.rs::an_expression_index_is_refused` | The indexed expression is arbitrary SQL |
+| Partial indexes | **Refused** | `schema.rs::a_partial_index_is_refused_rather_than_created_in_full` | Created in full it would enforce uniqueness the source never did |
+| Non-default index collations | **Refused** | `schema.rs::a_collated_index_is_refused_because_it_decides_which_rows_collide` | Ordering, and for a unique index which rows collide |
+| Expression defaults | **Refused** | `schema.rs::the_defaults_both_engines_spell_alike_survive_and_the_rest_are_refused` | `DEFAULT (abs(-3))` means SQLite's function library |
+
+### Types
+
+Every supported logical type crosses. Widenings are reported as notes.
+
+| Source | Target | Status | Note |
+|---|---|---|---|
+| `TEXT`, `VARCHAR(n)`, `CHAR(n)` | `TEXT` | Supported | Length limit dropped and noted |
+| `INTEGER`, `SMALLINT`, `SERIAL`, … | `BIGINT` | Supported | Widened and noted |
+| `BIGINT` | `BIGINT` | Supported | |
+| `REAL`, `FLOAT` | `DOUBLE PRECISION` | Supported | Widened and noted |
+| `DOUBLE PRECISION` | `DOUBLE PRECISION` | Supported | Compared bit-for-bit |
+| `BOOLEAN` | `BOOLEAN` | Supported | 0/1 becomes `false`/`true` |
+| `UUID` | `UUID` | Supported | |
+| `JSON`, `JSONB` | `JSON`, `JSONB` | Supported | `jsonb` reorders keys; see "Known differences" |
+| `TIMESTAMP`, `TIMESTAMPTZ`, `DATE` | same | Supported | Microsecond precision preserved |
+| `BLOB` | `BYTEA` | Supported | Compared as hex |
+| Anything else | — | **Refused** | `schema.rs::an_unmapped_column_type_is_unsupported_not_guessed`; guessing a type guesses the data |
+
+### Verification
+
+Run by default; `--no-verify` turns it off.
+
+| Check | Status | Notes |
+|---|---|---|
+| Row counts, both sides | Supported | |
+| Row contents, both sides | Supported | Digest over every rendered value |
+| Order-independent digest for unkeyed tables | Supported | A duplicated row still changes it |
+| NULL counts per column, both sides | Supported | |
+| Primary-key uniqueness on the target | Supported | |
+| Foreign-key integrity | Supported | PostgreSQL validates every row as each constraint is added |
+| NULL in a source primary key | **Refused up front** | SQLite permits it; PostgreSQL does not |
+| Failure leaves the target empty | Supported | One transaction ([ADR-0019](DECISIONS.md)) |
+
+### Not carried across
+
+Data only. The migration moves the schema and the rows; it does **not** move
+ForgeDB's accounts, sessions or RLS policies, and PostgreSQL's own row-level
+security is not configured for you. A project that migrates keeps its data and
+rebuilds its access control in PostgreSQL's terms.
 
 ## Known engine limitations
 
