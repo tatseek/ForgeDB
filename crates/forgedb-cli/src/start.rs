@@ -60,6 +60,24 @@ pub async fn run(mut config: Config, args: StartArgs) -> Result<(), Box<dyn std:
         );
     }
 
+    // A schema ForgeDB cannot store faithfully is refused here rather than
+    // allowed to answer queries wrongly for months. See ADR-0022.
+    let problems = forgedb_sql::check_schema(&db.schema().await?);
+    if !problems.is_empty() {
+        db.close().await;
+        let detail = problems
+            .iter()
+            .map(|problem| format!("  {problem}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        return Err(format!(
+            "the schema has {} column default(s) ForgeDB cannot store faithfully, so it \
+             will not serve queries that would be silently wrong:\n{detail}",
+            problems.len(),
+        )
+        .into());
+    }
+
     let state = AppState::new(db.clone(), auth, config.auth.rate_limit_per_minute);
     let server = Server::bind(&config.server, state).await?;
     let addr = server.local_addr()?;

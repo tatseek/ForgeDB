@@ -1,0 +1,48 @@
+# ForgeDB project configuration.
+#
+# Every key below is optional; the values shown are the built-in defaults.
+# Environment variables override this file, e.g. FORGEDB_SERVER_PORT=9000.
+#
+# Secrets (signing keys, database credentials) are NOT read from this file.
+# They come from the environment only, so a committed config cannot leak them.
+
+[server]
+# Loopback by default: a fresh project is not reachable from the network.
+host = "127.0.0.1"
+port = 8080
+max_body_bytes = 1048576
+shutdown_grace_seconds = 10
+
+[database]
+path = "forgedb.db"
+# Pending migrations here are applied at startup. See docs/DECISIONS.md ADR-0005.
+migrations_path = "migrations"
+# How long to wait for a writer outside ForgeDB. ForgeDB serialises its own
+# writes, so this does not govern internal contention.
+busy_timeout_ms = 5000
+# Concurrent readers. Writes always use one dedicated connection.
+max_readers = 4
+
+[auth]
+# Whether POST /auth/v1/signup accepts new accounts.
+signup_enabled = true
+# Access tokens cannot be revoked, so their lifetime is their only bound.
+access_token_ttl_seconds = 3600
+refresh_token_ttl_seconds = 2592000
+# Raising this is fine; the loader refuses anything below 8.
+password_min_length = 8
+# The `iss` claim written into, and required of, access tokens.
+issuer = "forgedb"
+# Per client address, over the auth routes only. 0 disables it.
+rate_limit_per_minute = 30
+#
+# Two secrets belong to this section and are environment-only:
+#   FORGEDB_JWT_SECRET         signs access tokens; at least 32 bytes.
+#                              Unset means an ephemeral key and a warning.
+#   FORGEDB_SERVICE_ROLE_KEY   bypasses row-level security.
+#                              Unset means the service role is unavailable.
+
+[log]
+# Overridden by RUST_LOG when that is set.
+filter = "info"
+json = false

@@ -100,6 +100,7 @@ pub async fn insert(
     let Authorized { access, check, .. } =
         authorize(&state, table.name(), Command::Insert, &headers).await?;
 
+    require_primary_key(table, object)?;
     let (columns, values) = bind_fields(table, object)?;
     let wants_rows = prefer::returning(&headers) == Returning::Representation;
     let selection = Selection::All;
@@ -353,6 +354,38 @@ fn logical_types(
 }
 
 /// Validates every field against the schema and converts its value.
+/// Refuses an insert that would leave a primary key empty.
+///
+/// SQLite accepts NULL in a `PRIMARY KEY` column — a documented quirk kept for
+/// backwards compatibility — so without this check `POST` with the key omitted
+/// returns 201 and stores a row that nothing can address, that collides with
+/// no other, and that makes the whole database unmigratable: PostgreSQL will
+/// not accept such a row, and `forgedb migrate postgres` refuses before it
+/// starts.
+///
+/// The one key a caller may omit is SQLite's `INTEGER PRIMARY KEY`, which the
+/// engine fills in, and any key carrying a `DEFAULT`.
+fn require_primary_key(table: &Table, object: &Map<String, JsonValue>) -> Result<(), ApiError> {
+    for column in table.columns() {
+        // An ordinary NOT NULL column without a default is left to SQLite's
+        // own constraint, which reports it for UPDATE as well.
+        if column.is_optional() || !column.primary_key() {
+            continue;
+        }
+        if object.get(column.name()).is_none_or(JsonValue::is_null) {
+            return Err(ApiError::invalid_body(format!(
+                "column `{}` is the primary key and has no default, so it must be supplied",
+                column.name()
+            ))
+            .with_hint(
+                "SQLite would store NULL here; ForgeDB refuses, because such a row cannot \
+                 be addressed and cannot be migrated to PostgreSQL",
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn bind_fields(
     table: &Table,
     object: &Map<String, JsonValue>,

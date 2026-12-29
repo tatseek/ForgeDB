@@ -39,9 +39,15 @@ suite skips.
 | Unit | `forgedb-migrate/tests/values.rs` | 11 | Value rendering both ways: NULLs, booleans, bytes, float bits, non-finite floats, timestamps, JSON canonicalisation |
 | Compatibility | `forgedb-migrate/tests/postgres.rs` | 8 | Live migration of a representative database, verification, identity sequences, foreign-key enforcement, refusals, rollback, non-empty target, secret non-disclosure |
 | Doc | `forgedb-migrate/src/lib.rs` | 1 | The documented entry point compiles |
+| Property | `forgedb-sql/tests/properties.rs` | 9 | Binding and canonicalisation invariants over generated input |
+| Unit | `forgedb-sql/tests/guard.rs` | 7 | Column defaults ForgeDB refuses, and the ones it accepts |
+| Security | `forgedb-auth/tests/logging.rs` | 2 | No credential reaches the log in a full account lifecycle |
+| Regression | `forgedb-rest/tests/hardening.rs` | 5 | The two Chunk F defects, and the cases next to them |
+| Recovery | `forgedb-db/tests/recovery.rs` | 6 | Unclean shutdown, abandoned transactions, atomic migrations, two handles |
+| CLI | `forgedb-cli/tests/cli.rs` | 18 | Every command through the real binary, including a killed server |
 
-Total: 226 passing, 0 ignored. Without a PostgreSQL server, 7 of the 8 live
-tests skip with a printed reason; the dry-run test needs no server.
+Total: 273 passing, 0 ignored. Without a PostgreSQL server, 7 of the 8 live
+migration tests skip with a printed reason; the dry-run test needs no server.
 
 ## Compatibility testing
 
@@ -112,6 +118,81 @@ generation — without binding a port.
 **Panics are allowed only in tests**, through a narrow commented `#[allow]`
 (ADR-0003). A crate-level allowance in library code is a review failure.
 
+## Property-based testing
+
+`forgedb-sql/tests/properties.rs` targets the invariants whose failure would be
+a *security* problem rather than a wrong answer, over generated input rather
+than chosen examples:
+
+- **no filter value ever reaches SQL as text** — for arbitrary strings,
+  including ones engineered to end a literal, the generated statement carries
+  exactly one literal (`ESCAPE '\'`, which is fixed) and the value is among the
+  bound parameters byte for byte;
+- **an unknown identifier is refused** wherever it appears — filter, `select`
+  or `order`;
+- **the row cap cannot be raised** from a request, for any requested limit;
+- **canonicalisation is idempotent** for every logical type, so a row rewritten
+  by an unrelated update cannot stop matching a filter it used to match;
+- **integers do not pass through a float**, and floats round-trip bit for bit;
+- **a migration checksum tracks its SQL**, which is all the drift check rests
+  on.
+
+Two seeds are checked in alongside the suite, in
+`properties.proptest-regressions`. Both came from assertions that were wrong
+rather than from product defects — `select=*` is valid PostgREST, and
+`ESCAPE '\'` is not user data — and both are kept because the inputs that
+found them (the empty string, `*`) are worth re-running.
+
+## Testing the tests
+
+Two suites here could pass while measuring nothing, so each carries a check
+that it is still looking:
+
+- `logging.rs::the_capture_would_notice_a_leak` writes a known marker through
+  the same subscriber and insists on finding it. A log-scanning test over an
+  empty capture would otherwise pass forever.
+- CI's migration job greps its own output for `SKIPPED` and fails if it finds
+  one, because those tests skip rather than fail when no server is configured.
+
+## Recovery and durability
+
+`forgedb-db/tests/recovery.rs` covers abandoned transactions, atomic
+migrations, two handles on one file, and contention between them.
+
+It is explicit about what it cannot do: dropping a handle is **not** a crash,
+because SQLite closes the connection in `Drop` and checkpoints the WAL. The
+test says so and asserts the checkpoint, rather than claiming a crash it did
+not cause.
+
+The real thing lives in
+`forgedb-cli/tests/cli.rs::a_killed_server_keeps_every_row_it_acknowledged`,
+which starts the actual binary, writes rows over HTTP, terminates the process
+outright, then reopens the file and requires every row the server answered
+`201` to be present — because that is what `201` promised. A power-loss test
+needs hardware this suite does not have, and no claim is made about it.
+
+## The worked example as a test
+
+`examples/notes/walkthrough.sh` starts a server and runs fifteen steps against
+it, asserting the status code each step's comment describes — including the
+refusals, which are over half of them. It exits non-zero on any difference, and
+CI runs it.
+
+It earns its place: it exercises the path a new user actually takes, which is
+how both Chunk F defects were found. Neither was reachable by a unit test,
+because both were in the interaction between `forgedb init`'s template and the
+data API's handling of what that template produced.
+
+## Benchmarks
+
+Criterion, in `forgedb-db/benches/database.rs`. `cargo bench -p forgedb-db
+--bench database`. CI compiles them but does not time them: a shared runner
+cannot produce a number worth recording.
+
+Rules for publishing a number are in [`BENCHMARKS.md`](BENCHMARKS.md) and are
+enforced socially, not mechanically: hardware, OS, Rust version, profile,
+dataset and the exact command, or it does not go in the documentation.
+
 ## Planned suites
 
 **Compatibility.** Each case records input, expected result, the reference
@@ -125,22 +206,24 @@ identifiers, malformed, expired, unsigned and forged JWTs, refresh-token replay,
 unauthorized row access, policy bypass attempts, oversized requests and
 malformed filters.
 
-Still to add: an assertion over captured log output, rather than the current
-`Debug`-level redaction tests; and a timing test for the unknown-address path,
-which needs a statistical harness rather than a single measurement.
+The log assertion is now `forgedb-auth/tests/logging.rs`: it captures every
+event a full account lifecycle emits — signup, sign-in, refresh, a wrong
+password, an unknown address, recovery, reset, logout — at every level, and
+fails if any password, signing key, service-role key, refresh token, access
+token or recovery token appears in it. It is deliberately blunt: it does not
+care *how* a secret reached the log, only that none did.
+
+Still to add: a timing test for the unknown-address path, which needs a
+statistical harness rather than a single measurement.
 
 Two rules apply to every security test here. It must fail for the *right*
 reason — several assert on the specific error code, not merely on a non-2xx —
 and it must check the side effect as well as the response, because a 403 with
 the row written anyway is the failure that matters.
 
-**Property-based.** Proptest over query parsing, filter serialization, type
-conversion and schema translation.
-
-**Benchmarks.** Criterion. Every reported number must carry hardware, OS, Rust
-version, build profile, dataset size and the exact command, and compare against a
-baseline on the same workload. Numbers without that context do not go in the
-documentation.
+**Fuzzing.** Not done. The property suite covers the same parsers with
+structured input; a `cargo-fuzz` target over the raw query string would reach
+cases it does not.
 
 ## Reproductions
 

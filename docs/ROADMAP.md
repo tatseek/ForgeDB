@@ -86,20 +86,46 @@ Verification earned its keep on its first run against a real server, catching an
 ordering bug that made a sound migration look corrupt
 ([ADR-0021](DECISIONS.md)).
 
-### Chunk F — CLI, hardening and release
+### Chunk F — CLI, hardening and release ✅ complete
 
 Spec phases 8, 9 and 10. `init`, `start`, `status`, database migration commands,
 safe `reset` and `inspect`; property and security suites, concurrency and
 recovery tests, Criterion benchmarks; example application and documentation
 assembly.
 
-*Exit criteria:* another developer can build, run, test and understand the
-supported subset from the repository alone; reproducible benchmarks; no known
-critical security issue in implemented scope.
+*Exit criteria, all met:* `forgedb init` scaffolds a project that starts,
+authenticates and enforces its policy without an edit; `status`, `inspect` and
+a four-guard `reset` cover the operational surface; 273 tests, including
+property-based suites over the binding and canonicalisation invariants, a
+log-capture leak test, durability across a genuinely killed server, and a
+worked example whose every step asserts the behaviour it demonstrates;
+benchmarks with their full context recorded in `BENCHMARKS.md`.
+
+Hardening found two defects, both producing **silently wrong answers** rather
+than errors, and both reachable from `init`'s own template: a NULL primary key
+accepted on insert, and a `DEFAULT CURRENT_TIMESTAMP` that broke ordering and
+range filters. Fixed, with regression tests and
+[ADR-0022](DECISIONS.md)/[ADR-0023](DECISIONS.md).
+
+## What is not built
+
+Scope that remains deliberately absent, so nobody has to read the code to find
+out:
+
+- **No TLS, and no CORS.** A browser application on another origin cannot call
+  ForgeDB at all. Server-side callers, native apps and `curl` are fine.
+- **No bulk insert, no upsert, no resource embedding**, and no boolean
+  composition (`and`/`or`/`not`) in the query grammar.
+- **No OAuth, magic links, MFA or email delivery.**
+- **No restrictive policies** and no `FORCE ROW LEVEL SECURITY` equivalent.
+- **No audit log**, and no rate limiting on the data API.
+- **No published performance comparison** against any other backend. Nothing
+  has been measured against one, so nothing is claimed.
 
 ## Documentation
 
 Documentation is not deferred to Chunk F. Each document is written in the chunk
 that creates its subject: `DATABASE_DESIGN.md` in B, `API_SPEC.md` and
 `COMPATIBILITY.md` in C, `AUTH_DESIGN.md`, `RLS_DESIGN.md` and `SECURITY.md` in
-D, `MIGRATION_DESIGN.md` in E. Chunk F assembles, it does not reconstruct.
+D, `MIGRATION_DESIGN.md` in E. Chunk F assembled rather than reconstructed,
+adding `CLI.md` and `BENCHMARKS.md` for its own subjects.

@@ -12,10 +12,12 @@ and validated path to PostgreSQL.
 > SQLite database with schema migrations, full CRUD over a PostgREST-shaped
 > query grammar, a PostgreSQL-facing type mapping verified against a real
 > PostgreSQL instance, email-and-password authentication, row-level security,
-> and a one-command migration to PostgreSQL that verifies every row it moved.
+> a one-command migration to PostgreSQL that verifies every row it moved, and
+> a command-line tool for the operational surface.
 >
-> **It has not been audited, and there is no TLS.** ForgeDB binds loopback by
-> default; put a reverse proxy in front of it or do not expose it. See
+> **It has not been audited. There is no TLS, and no CORS** — so a browser
+> application on another origin cannot call it at all. ForgeDB binds loopback
+> by default; put a reverse proxy in front of it or do not expose it. See
 > [`docs/SECURITY.md`](docs/SECURITY.md) for the implemented controls and the
 > deliberate trade-offs, [`docs/ROADMAP.md`](docs/ROADMAP.md) for what is being
 > built, and [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md) for what is
@@ -35,19 +37,46 @@ and validated path to PostgreSQL.
 ```bash
 git clone https://github.com/tatseek/ForgeDB.git
 cd ForgeDB
-cargo build --workspace
-cargo run -p forgedb-cli -- start
+cargo build --release
 ```
+
+Then scaffold a project and start it:
 
 ```console
-$ cargo run -p forgedb-cli -- start --port 8137
-ForgeDB listening on http://127.0.0.1:8137  (health: http://127.0.0.1:8137/health)
+$ ./target/release/forgedb init my-app
+created  my-app/forgedb.toml
+created  my-app/migrations/0001_example.sql
 
-$ curl -s http://127.0.0.1:8137/health
-{"status":"ok","version":"0.0.1","uptime_seconds":3}
+Secrets — ForgeDB reads these from the environment, never from a file.
+They are shown once and stored nowhere. Save them now.
+
+    export FORGEDB_JWT_SECRET=cf1fafdc…
+    export FORGEDB_SERVICE_ROLE_KEY=dcc093d2…
+
+Next:
+    cd my-app
+    forgedb start
+
+$ cd my-app && forgedb start
+ForgeDB listening on http://127.0.0.1:8080  (health: http://127.0.0.1:8080/health)
 ```
 
+The generated project is not a stub: it has a `notes` table with row-level
+security switched on and a policy restricting every caller to their own rows.
+Sign up, write a note, and a second account cannot see it.
+
 `Ctrl-C` shuts down gracefully, draining in-flight requests.
+
+### See all of it working
+
+```bash
+./examples/notes/walkthrough.sh
+```
+
+Fifteen steps against a real server, each printed with its answer — including
+the ones that are supposed to be refused, which are over half. Every step
+asserts the behaviour it describes, so the script is an end-to-end test as well,
+and CI runs it. See [`examples/notes/`](examples/notes/).
 
 ## A first table
 
@@ -169,6 +198,30 @@ Boolean composition (`and`/`or`/`not`), bulk insert, upsert, resource embedding,
 rows. These are absent rather than half-working: an unsupported request shape
 returns an actionable error instead of being guessed at.
 
+Also absent: **TLS**, **CORS**, OAuth providers, magic links, MFA, email
+delivery, an audit log, and rate limiting on the data API.
+[`docs/ROADMAP.md`](docs/ROADMAP.md) lists the full set, so nobody has to read
+the code to find out.
+
+## Commands
+
+```
+forgedb init      create a project: config, migrations directory, first migration
+forgedb start     run the server
+forgedb status    configuration, database and migration state
+forgedb inspect   the schema as the data API sees it
+forgedb reset     delete the database and rebuild it from the migrations
+forgedb migrate postgres   copy everything into PostgreSQL, and verify it
+```
+
+`status` and `inspect` take `--json`. Full reference:
+[`docs/CLI.md`](docs/CLI.md).
+
+`reset` is the destructive one, so it confirms by asking for the database's
+file name, refuses a file ForgeDB did not create, and backs up before deleting
+— including the WAL sidecars, without which a restore loses every write since
+the last checkpoint ([ADR-0024](docs/DECISIONS.md)).
+
 ## Growing out of SQLite
 
 The embedded database is a starting point, not a trap.
@@ -262,14 +315,28 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-226 tests. Eight of them migrate into a real PostgreSQL server; without one they
-**skip with a printed reason** rather than passing quietly. To run them:
+273 tests, including property-based suites over the binding and canonicalisation
+invariants, a log-capture test that fails if any credential reaches the log, and
+a durability test that kills a real server and checks every acknowledged row
+survived.
+
+Eight tests migrate into a real PostgreSQL server; without one they **skip with
+a printed reason** rather than passing quietly. To run them:
 
 ```bash
 eval "$(./scripts/postgres-test.sh)"   # starts postgres:17-alpine, needs Docker
 cargo test -p forgedb-migrate
 ./scripts/postgres-test.sh stop
 ```
+
+Benchmarks are Criterion, and their numbers are published only with the context
+that makes them mean something:
+
+```bash
+cargo bench -p forgedb-db --bench database
+```
+
+See [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
 
 ## Layout
 
@@ -283,6 +350,7 @@ crates/forgedb-migrate/ schema model, DDL export, transfer, verification
 crates/forgedb-rest/   routes, request parsing, response formatting
 crates/forgedb-cli/    the `forgedb` binary
 docs/                  architecture, compatibility, API, security, decisions
+examples/notes/        a worked example that is also an end-to-end test
 spikes/                runnable reproductions behind recorded decisions
 scripts/               PostgreSQL fixture capture and a test server
 ```
@@ -304,6 +372,8 @@ the dependency rules.
 | [SECURITY.md](docs/SECURITY.md) | Implemented controls, trade-offs, and what is absent |
 | [TESTING_STRATEGY.md](docs/TESTING_STRATEGY.md) | Suites, conventions, commands |
 | [MIGRATION_DESIGN.md](docs/MIGRATION_DESIGN.md) | How the PostgreSQL migration works, and how it is proven |
+| [CLI.md](docs/CLI.md) | Every command, flag and environment variable |
+| [BENCHMARKS.md](docs/BENCHMARKS.md) | One machine's numbers, with the context that makes them mean something |
 | [ROADMAP.md](docs/ROADMAP.md) | Milestones and exit criteria |
 | [DECISIONS.md](docs/DECISIONS.md) | Decision records, including the driver choice |
 

@@ -16,18 +16,22 @@ Status values:
 
 ## Current state
 
-As of Chunk E, ForgeDB has a persistent embedded database, schema migrations,
+As of Chunk F, ForgeDB has a persistent embedded database, schema migrations,
 full CRUD over a PostgREST-shaped query grammar, a PostgreSQL-facing type
 mapping verified against a real PostgreSQL instance, password-based
 authentication with rotating refresh tokens, row-level security enforced on
-every data route, and a verified migration to PostgreSQL.
+every data route, a verified migration to PostgreSQL, and a command-line tool
+covering the operational surface.
 
 A table with no policy is **unrestricted**: row-level security is opt in, per
 table, through a migration. Until a project enables it, any caller can read and
 write that table — which is why ForgeDB binds loopback by default.
 
-Not yet built (Chunk F): `init`, `status`, `reset` and `inspect` commands,
-property and fuzz suites, benchmarks, and the example application.
+**A browser application on another origin cannot call ForgeDB**: there is no
+CORS support, so the preflight fails. Server-side callers, native applications
+and `curl` are unaffected. This is the most likely surprise for anyone
+evaluating ForgeDB against Supabase, so it is stated here rather than
+discovered.
 
 ### Reference evidence
 
@@ -43,7 +47,7 @@ listed under known differences.
 
 | Feature | Reference | Status | Test | Differences | Risk |
 |---|---|---|---|---|---|
-| `GET /health` returns 200 + JSON | none (ForgeDB-specific) | Supported | `forgedb-rest/tests/health.rs::health_reports_ok` | Not a PostgREST or Supabase endpoint | none |
+| `GET /health` returns 200 + JSON | none (ForgeDB-specific) | Supported | `forgedb-rest/tests/health.rs::health_reports_ok_with_a_reachable_database` | Not a PostgREST or Supabase endpoint | none |
 | Unknown route returns 404 | PostgREST returns 404 | Supported | `forgedb-rest/tests/health.rs::unknown_route_is_not_found` | Body format not yet specified | none |
 | Graceful shutdown drains in flight | n/a | Supported | `forgedb-rest/tests/health.rs::server_stops_on_shutdown_signal` | Bounded by `shutdown_grace_seconds` | reliability |
 | Request body size limit | PostgREST has no equivalent default | Supported | `forgedb-rest/tests/health.rs::oversized_body_is_rejected` | Returns 413 above `server.max_body_bytes` | DoS |
@@ -291,6 +295,34 @@ ForgeDB's accounts, sessions or RLS policies, and PostgreSQL's own row-level
 security is not configured for you. A project that migrates keeps its data and
 rebuilds its access control in PostgreSQL's terms.
 
+## Command-line surface
+
+Full reference in [`CLI.md`](CLI.md).
+
+| Command | Status | Test |
+|---|---|---|
+| `forgedb init` | Supported | `cli.rs::init_writes_a_project_that_the_config_loader_accepts` |
+| `forgedb start` | Supported | `examples/notes/walkthrough.sh`, run by CI |
+| `forgedb status` | Supported | `cli.rs::status_reports_applied_migrations_and_protected_tables` |
+| `forgedb inspect` | Supported | `cli.rs::inspect_shows_columns_and_whether_the_table_is_protected` |
+| `forgedb reset` | Supported | `cli.rs::reset_with_yes_backs_up_then_rebuilds` |
+| `forgedb migrate postgres` | Supported | `forgedb-migrate/tests/postgres.rs` |
+| Shell completions | Planned | — |
+| `forgedb migrate` to any other engine | Unsupported | — |
+
+## Schema rules ForgeDB enforces
+
+SQLite accepts things that would make ForgeDB answer incorrectly. These are
+refused rather than tolerated.
+
+| Rule | Status | Test | Why |
+|---|---|---|---|
+| A primary key the engine will not supply must be given on insert | Supported | `hardening.rs::an_insert_without_a_primary_key_is_refused_rather_than_stored_as_null` | SQLite stores NULL; the row is then unaddressable and unmigratable ([ADR-0023](DECISIONS.md)) |
+| `INTEGER PRIMARY KEY` and defaulted keys may be omitted | Supported | `hardening.rs::a_key_the_engine_assigns_may_still_be_omitted` | The engine assigns them |
+| Every column of a composite key is required | Supported | `hardening.rs::every_column_of_a_composite_key_is_required` | A composite key is never a rowid alias |
+| `DEFAULT CURRENT_TIMESTAMP` on a timestamp column refuses startup | Supported | `guard.rs::current_timestamp_on_a_timestamp_column_is_refused_with_the_replacement` | SQLite's spelling breaks ordering and range filters ([ADR-0022](DECISIONS.md)) |
+| `DEFAULT CURRENT_DATE` on a date column is accepted | Supported | `guard.rs::current_date_is_right_for_a_date_and_wrong_for_a_timestamp` | It already matches what a date stores |
+
 ## Known engine limitations
 
 | Engine | Limitation | Reproduction | Impact |
@@ -304,3 +336,7 @@ Full PostgreSQL wire-protocol compatibility; complete PostgREST or GoTrue
 compatibility; the full PostgreSQL SQL grammar; realtime subscriptions; storage;
 edge functions; analytics; billing; a multi-tenant control plane; automatic
 translation of arbitrary PostgreSQL extensions or custom types.
+
+No performance comparison against another backend appears anywhere in this
+repository, because none has been run. [`BENCHMARKS.md`](BENCHMARKS.md) records
+one machine's absolute numbers and says so.

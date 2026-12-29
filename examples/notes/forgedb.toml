@@ -1,0 +1,18 @@
+# Configuration for the notes example.
+#
+# Only the keys that differ from the defaults are set, which is how a real
+# project should look: see forgedb.toml at the repository root for everything
+# that can be configured, with the defaults shown.
+
+[server]
+host = "127.0.0.1"
+port = 8099
+
+[database]
+path = "notes.db"
+migrations_path = "migrations"
+
+[auth]
+# Short on purpose, so the walkthrough can demonstrate a refresh without
+# anyone waiting an hour.
+access_token_ttl_seconds = 300

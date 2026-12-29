@@ -56,6 +56,17 @@
 | Generated DDL quotes identifiers and doubles embedded quotes | `ddl::quote` | `schema.rs::ddl_quotes_identifiers_and_doubles_embedded_quotes` |
 | A failed migration leaves the target empty, not half-written | one transaction; [ADR-0019](DECISIONS.md) | `postgres.rs::a_failure_leaves_the_target_untouched` |
 | A migration into a non-empty target is refused | `run::migrate` | `postgres.rs::a_target_that_already_holds_the_table_is_refused` |
+| No credential reaches the log in a full account lifecycle | every `tracing` call site | `logging.rs::no_credential_reaches_the_log_during_a_full_account_lifecycle` |
+| No filter value is ever written into SQL as text | `forgedb-sql::build` | `properties.rs::a_filter_value_is_always_bound_and_never_written` (generated input) |
+| An unknown identifier is refused in filter, select and order | `forgedb-sql::parse` | `properties.rs::an_unknown_column_never_reaches_sql` (generated input) |
+| The row cap cannot be raised from a request | `data::MAX_LIMIT` | `properties.rs::the_row_cap_cannot_be_raised_from_a_request` (generated input) |
+| A primary key the engine will not supply is required | `data::require_primary_key` | `hardening.rs::an_insert_without_a_primary_key_is_refused_rather_than_stored_as_null` |
+| A schema ForgeDB cannot store faithfully stops the server | `forgedb_sql::check_schema` | `guard.rs` (7 cases) |
+| `init` writes no secret to any file | `init::print_secrets` | `cli.rs::init_prints_secrets_it_does_not_store` |
+| `status` prints whether a secret is set, never its value | `status::secret_state` | `cli.rs::status_never_prints_a_secret_only_whether_it_is_set` |
+| `reset` refuses a file ForgeDB did not create | `reset::identify` | `cli.rs::reset_refuses_a_file_forgedb_did_not_create` |
+| `reset` refuses without a terminal unless `--yes` | `reset::confirm` | `cli.rs::reset_refuses_without_a_terminal_and_changes_nothing` |
+| An acknowledged write survives a killed process | WAL + per-request commit | `cli.rs::a_killed_server_keeps_every_row_it_acknowledged` |
 
 ## Secret handling
 
@@ -100,6 +111,16 @@ is not shared between replicas.
 **An access token cannot be revoked.** Its one-hour default lifetime is its only
 bound. Revocation applies to refresh tokens and sessions.
 
+**`forgedb init` prints secrets to a terminal.** They may reach shell history
+or a scrollback buffer. Accepted because the alternative — a secret in
+`forgedb.toml` — is a secret in version control ([ADR-0025](DECISIONS.md)).
+`--no-secrets` opts out.
+
+**A migration's defaults are validated, its logic is not.** The schema guard
+catches column defaults ForgeDB cannot store faithfully
+([ADR-0022](DECISIONS.md)). It does not and cannot check that a migration's
+policies say what their author meant.
+
 ## Not implemented — read this before exposing ForgeDB
 
 ForgeDB still binds loopback by default and must not be placed on a network it
@@ -108,6 +129,9 @@ does not trust. It has not been audited.
 Absent, and relevant to anyone considering otherwise:
 
 - No TLS. Put a reverse proxy in front of it, or do not expose it.
+- **No CORS.** A browser application on another origin cannot call ForgeDB:
+  the preflight fails. This is a gap, not a protection — do not mistake it for
+  one. Server-side callers, native apps and `curl` are unaffected.
 - No OAuth providers, magic links, MFA or email delivery.
 - No restrictive policies, and no `FORCE ROW LEVEL SECURITY` equivalent
   (`RLS_DESIGN.md` lists the full set of omissions).
@@ -130,6 +154,32 @@ These rules apply to everything already built and are non-negotiable:
   algorithm.
 - Recovery responses do not reveal whether an account exists.
 - Secrets never reach logs.
+
+## Defects found by hardening
+
+Chunk F's exit criterion is *no known critical security issue in implemented
+scope*. Two defects were found and fixed; both are recorded here because a
+security document that lists only successes is not evidence of anything.
+
+**A NULL primary key was accepted on insert** ([ADR-0023](DECISIONS.md)).
+SQLite tolerates NULL in a primary key, and ForgeDB passed it through: a
+`POST` omitting the key returned 201 and stored a row nothing could address,
+that collided with no other, and that made the whole database unmigratable.
+Not a privilege escalation — the row was still subject to policy — but a
+correctness failure reachable from `forgedb init`'s own template, and one that
+broke the project's central promise about PostgreSQL. Now a 400 naming the
+column.
+
+**A `DEFAULT CURRENT_TIMESTAMP` column silently broke ordering and range
+filters** ([ADR-0022](DECISIONS.md)). SQLite writes `YYYY-MM-DD HH:MM:SS`;
+ForgeDB stores `YYYY-MM-DDTHH:MM:SS.ffffff+00:00`. A space sorts before `T`,
+so `order=created.asc` returned rows in the wrong order and a `gt` filter
+silently excluded matching rows. No error anywhere. The server now refuses to
+start on such a schema, naming the column and the replacement.
+
+Both were found by running the scaffolded example rather than by a unit test,
+because both lived in the interaction between what `init` generated and what
+the data API did with it. Both now have regression tests.
 
 ## Reporting
 

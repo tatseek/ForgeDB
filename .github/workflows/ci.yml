@@ -37,6 +37,32 @@ jobs:
       - name: Build release binary
         run: cargo build --workspace --release
 
+      - name: Benchmarks compile
+        # Not run for timings — a shared CI runner cannot produce a number
+        # worth recording. This only proves the benchmarks still build, so
+        # they are not discovered to be broken when somebody needs them.
+        run: cargo bench --workspace --no-run
+
+  example:
+    # The worked example is an end-to-end test as well as documentation: each
+    # step asserts the status it describes, including the refusals. It runs
+    # the real binary against a real server over HTTP.
+    name: Worked example
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: rustup toolchain install stable --profile minimal --no-self-update
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --release -p forgedb-cli
+
+      - name: Walkthrough
+        run: ./examples/notes/walkthrough.sh
+
   migrate:
     # The PostgreSQL migration is a compatibility claim, so it is tested
     # against a real server rather than a fixture. Its own job, because a

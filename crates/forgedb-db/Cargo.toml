@@ -7,6 +7,11 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[lib]
+# The default libtest harness does not understand criterion's flags, so it is
+# excluded from `cargo bench`; it still runs under `cargo test`.
+bench = false
+
 [dependencies]
 forgedb-core = { workspace = true }
 rusqlite = { workspace = true }
@@ -16,7 +21,12 @@ tokio = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+criterion = { workspace = true }
 tempfile = { workspace = true }
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "database"
+harness = false

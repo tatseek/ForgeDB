@@ -19,6 +19,7 @@ pub mod access;
 pub mod ast;
 pub mod build;
 pub mod error;
+mod guard;
 pub mod parse;
 pub mod types;
 
@@ -29,5 +30,6 @@ pub use ast::{
 pub use build::{Statement, build_delete, build_insert, build_select, build_update};
 pub use error::QueryError as Error;
 pub use error::{QueryError, Result};
+pub use guard::{CANONICAL_NOW, SchemaProblem, check_schema};
 pub use parse::parse_query;
 pub use types::{LogicalType, encode_hex, from_json, render_timestamp, to_json};

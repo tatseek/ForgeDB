@@ -854,3 +854,199 @@ comparable is subtle — text `COLLATE "C"`, `NULLS FIRST`, and ordering terms
 qualified with the table name so they cannot bind to a cast's output column —
 and that last point was a real bug this verification caught in its own first
 run. See `MIGRATION_DESIGN.md`.
+
+---
+
+## ADR-0022 — A column default ForgeDB cannot store faithfully is refused at startup
+
+**Date:** 2026-12-29 · **Status:** Accepted
+
+### Context
+
+ForgeDB stores timestamps in one fixed-width form so that a text comparison is
+a chronological comparison ([ADR-0008]), and renders them the way PostgreSQL
+renders them. SQLite, however, evaluates `DEFAULT` clauses itself, and
+`DEFAULT CURRENT_TIMESTAMP` — the obvious spelling, the one every tutorial
+uses — writes `YYYY-MM-DD HH:MM:SS`.
+
+Found in Chunk F by scaffolding a project with `forgedb init` and using it.
+The consequences were silent and wrong:
+
+- a space sorts before `T`, so `order=created.asc` placed a row written at
+  17:35 *before* one written at 17:00;
+- `created=gt.…T17:30:00+00:00` returned nothing for a row written at 17:35;
+- the value was rendered back to the client in SQLite's spelling, breaking the
+  PostgreSQL parity the type mapping is built on.
+
+No error was raised anywhere. The answers were simply incorrect.
+
+### Decision
+
+`forgedb_sql::check_schema` inspects every column's default against the storage
+convention for its type, and `forgedb start` refuses to serve when any column
+fails, naming each one and the replacement:
+
+```
+notes.created has DEFAULT CURRENT_TIMESTAMP: SQLite writes `YYYY-MM-DD
+HH:MM:SS`, but ForgeDB stores timestamps as `YYYY-MM-DDTHH:MM:SS.ffffff+00:00`
+so that ordering and range filters are correct. Write
+`DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000+00:00','now'))` instead.
+```
+
+Every offending column is reported, not just the first: an operator fixing a
+schema wants the list, not one per restart.
+
+### Alternatives considered
+
+- **Canonicalise on read.** Fixes the rendering and leaves ordering and range
+  filters broken, which is the worse half. A value that displays correctly and
+  sorts incorrectly is harder to diagnose than one that does neither.
+- **Rewrite the default at migration time.** Editing an operator's SQL on its
+  way into the database means the schema ForgeDB runs is not the schema the
+  migration says. ADR-0005 makes migrations immutable and checksummed for
+  exactly that reason.
+- **Warn and carry on.** A warning at startup is read once. Wrong query results
+  are read for months.
+
+### Consequences
+
+An existing database with such a column stops the server until the schema is
+fixed — deliberately, since that database is already returning wrong answers.
+`forgedb init`'s template uses the sanctioned spelling. Tested by
+`forgedb-sql/tests/guard.rs` (7 cases) and
+`forgedb-rest/tests/hardening.rs::a_defaulted_timestamp_sorts_and_filters_with_the_explicit_ones`.
+
+[ADR-0008]: #adr-0008--timestamps-are-stored-fixed-width-and-rendered-on-the-way-out
+
+---
+
+## ADR-0023 — A primary key the engine will not supply is required on insert
+
+**Date:** 2026-12-29 · **Status:** Accepted
+
+### Context
+
+SQLite accepts NULL in a `PRIMARY KEY` column — a documented quirk kept for
+backwards compatibility since before `NOT NULL` was enforced on them. ForgeDB
+passed that through: `POST /rest/v1/notes` with the key omitted returned 201
+and stored a row with no key.
+
+Also found in Chunk F, with `forgedb init`'s own template. The row could not be
+addressed by any filter on its key, a second such row collided with it on
+nothing, and `forgedb migrate postgres` refused the entire database, because
+PostgreSQL will not accept the row. The data API could therefore produce a
+database that could not be migrated — against the project's central promise.
+
+### Decision
+
+An insert must supply every primary-key column, unless the engine supplies it:
+SQLite's `INTEGER PRIMARY KEY` rowid alias, or a key carrying a `DEFAULT`.
+Omitting one, or sending an explicit `null`, is a 400 naming the column.
+
+`Column::is_optional` was corrected to match, and `Column::rowid_alias` added
+to tell a self-assigning key from an ordinary one — a single-column key
+declared exactly `INTEGER`. A composite key is never a rowid alias, even when
+one of its columns is an integer.
+
+### Alternatives considered
+
+- **Leave it to the migration's `NOT NULL`.** Operators do not write `NOT
+  NULL` on a primary key, because every other engine implies it. Requiring
+  them to is a trap, not a fix.
+- **Generate a UUID when one is omitted.** The client would then not know the
+  key of the row it just created, and ForgeDB would be inventing identity for
+  a column whose type it only infers from a declaration SQLite does not
+  enforce.
+
+### Consequences
+
+A client that relied on the old behaviour now gets a 400 with the reason. The
+error says what SQLite would have done and why ForgeDB will not, because the
+surprising part is that this ever worked. Tested by
+`forgedb-rest/tests/hardening.rs`, including that the rowid alias and a
+defaulted key may still be omitted, and that every column of a composite key is
+required.
+
+---
+
+## ADR-0024 — `reset` confirms, verifies and backs up before deleting
+
+**Date:** 2026-12-29 · **Status:** Accepted
+
+### Context
+
+`forgedb reset` deletes a database. It is the most destructive thing the tool
+can do, and the usual design — a `--force` flag and a warning — fails in the
+two ways that matter: a mistyped `--config` points it at the wrong file, and a
+script written last week runs it against production today.
+
+### Decision
+
+Four guards, none of which `--yes` removes except the first:
+
+1. **Confirmation** by typing the database's file name. Without a terminal
+   there is nobody to ask, so it refuses rather than assuming consent —
+   `--yes` is required in a script.
+2. **Identification** before deletion: the file is opened and asked what it is.
+   Anything that is not a readable SQLite database carrying ForgeDB's migration
+   ledger is refused. A mistyped `--config` cannot delete an unrelated file.
+3. **A backup**, beside the original with a timestamp, including the `-wal` and
+   `-shm` sidecars — a database restored without its WAL loses every write
+   since the last checkpoint, which is exactly what an operator most wants
+   back. `--no-backup` exists and says plainly that the data will not be
+   recoverable.
+4. **Rebuild** from the migrations, in the same order `start` uses, so the
+   project is usable immediately rather than on next start.
+
+### Consequences
+
+`reset` is slower and wordier than `rm forgedb.db`, which is the point: the
+latter remains available to anyone who wants it. Tested by
+`forgedb-cli/tests/cli.rs`, including that a non-ForgeDB file survives, that
+the backup holds the rows the live database lost, and that a non-terminal
+invocation without `--yes` changes nothing.
+
+---
+
+## ADR-0025 — `init` prints secrets and stores none
+
+**Date:** 2026-12-29 · **Status:** Accepted
+
+### Context
+
+A project started without `FORGEDB_JWT_SECRET` signs tokens with an ephemeral
+key: every restart signs every user out, and a second process rejects the
+first's tokens. ForgeDB warns about this, loudly, but a warning at `init` time
+that is acted on at deploy time is a warning nobody acts on.
+
+The config file cannot hold the answer. `forgedb.toml` is meant to be
+committed, and its schema has no field for a secret ([ADR-0001]).
+
+### Decision
+
+`forgedb init` generates both environment-only secrets with the same CSPRNG
+that mints refresh tokens, prints them as `export` lines ready to paste, and
+writes them nowhere. The output says they are shown once, says what each one
+does, and says what happens if they are left unset — so an operator who
+discards them has made a choice rather than an omission.
+
+`--no-secrets` skips it, for scripted initialisation that supplies its own.
+
+### Alternatives considered
+
+- **Write them to a `.env`.** It would be committed. That is not a prediction;
+  it is what happens.
+- **Say nothing and let the warning do the work.** Tried implicitly before this
+  decision: the warning appears at startup, by which point the operator is
+  looking at something else.
+
+### Consequences
+
+Secrets pass through a terminal and may reach shell history or a scrollback
+buffer. That is a real cost, accepted because the alternative is a secret in a
+file under version control. Tested by
+`forgedb-cli/tests/cli.rs::init_prints_secrets_it_does_not_store`, which reads
+the printed key back out and asserts it appears in no file the command wrote,
+and that two runs do not produce the same one.
+
+[ADR-0001]: #adr-0001--configuration-is-toml-plus-a-fixed-set-of-environment-overrides

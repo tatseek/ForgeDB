@@ -1,6 +1,6 @@
 # Architecture
 
-> Status: describes what exists today (Chunk E) and the boundaries planned for
+> Status: describes what exists today (Chunk F) and the boundaries planned for
 > later milestones. Sections marked **planned** are not implemented; do not cite
 > them as working behaviour.
 

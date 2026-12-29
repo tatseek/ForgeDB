@@ -14,6 +14,7 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 forgedb-core = { workspace = true }
+proptest = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true }
 

@@ -113,7 +113,13 @@ pub struct Column {
     declared_type: String,
     not_null: bool,
     primary_key: bool,
-    has_default: bool,
+    default: Option<String>,
+    /// Whether this column is SQLite's `INTEGER PRIMARY KEY`.
+    ///
+    /// Such a column is an alias for the rowid: SQLite assigns it when the
+    /// insert omits it. Every *other* primary key is the caller's to supply,
+    /// and SQLite will quietly store NULL if nobody does.
+    rowid_alias: bool,
 }
 
 impl Column {
@@ -139,12 +145,33 @@ impl Column {
 
     /// Whether the column has a DEFAULT clause.
     pub fn has_default(&self) -> bool {
-        self.has_default
+        self.default.is_some()
+    }
+
+    /// The DEFAULT clause's expression, verbatim, if there is one.
+    pub fn default_expression(&self) -> Option<&str> {
+        self.default.as_deref()
+    }
+
+    /// Whether this column is SQLite's self-assigning `INTEGER PRIMARY KEY`.
+    pub fn rowid_alias(&self) -> bool {
+        self.rowid_alias
     }
 
     /// Whether a row may omit this column.
+    ///
+    /// A primary key is **not** optional merely because SQLite tolerates NULL
+    /// in one. That tolerance is a documented quirk kept for backwards
+    /// compatibility, and a row it produces has no key: nothing can address
+    /// it, a second such row collides with it on nothing, and `forgedb migrate
+    /// postgres` refuses the whole database because PostgreSQL will not accept
+    /// it. The one primary key a row may omit is the rowid alias, which SQLite
+    /// fills in itself.
     pub fn is_optional(&self) -> bool {
-        !self.not_null || self.has_default || self.primary_key
+        if self.primary_key && !self.rowid_alias && self.default.is_none() {
+            return false;
+        }
+        !self.not_null || self.default.is_some()
     }
 
     /// The column name quoted for use in generated SQL.
@@ -165,19 +192,36 @@ fn read_columns(connection: &Connection, table: &str) -> Result<Vec<Column>> {
         )
         .map_err(DbError::from_driver)?;
 
-    let columns = statement
+    let mut columns = statement
         .query_map([table], |row| {
             Ok(Column {
                 name: row.get(0)?,
                 declared_type: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
                 not_null: row.get::<_, i64>(2)? != 0,
-                has_default: row.get::<_, Option<String>>(3)?.is_some(),
+                default: row.get::<_, Option<String>>(3)?,
                 primary_key: row.get::<_, i64>(4)? != 0,
+                // Filled in below: it depends on the other columns.
+                rowid_alias: false,
             })
         })
         .map_err(DbError::from_driver)?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(DbError::from_driver)?;
+
+    // A rowid alias is a *single* column primary key declared exactly
+    // INTEGER. `INT`, `BIGINT` and a composite key are all ordinary columns
+    // that SQLite will not fill in.
+    let key: Vec<usize> = columns
+        .iter()
+        .enumerate()
+        .filter(|(_, column)| column.primary_key)
+        .map(|(index, _)| index)
+        .collect();
+    if let [only] = key[..]
+        && columns[only].declared_type.eq_ignore_ascii_case("INTEGER")
+    {
+        columns[only].rowid_alias = true;
+    }
 
     Ok(columns)
 }
