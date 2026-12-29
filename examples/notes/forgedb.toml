@@ -7,6 +7,11 @@
 [server]
 host = "127.0.0.1"
 port = 8099
+# A front end served by a dev server on another port is on another origin, so
+# the browser needs this. Nothing else about the request changes: the access
+# token still travels in the `Authorization` header, and every policy still
+# runs. See docs/SECURITY.md.
+cors_allowed_origins = ["http://localhost:5173"]
 
 [database]
 path = "notes.db"

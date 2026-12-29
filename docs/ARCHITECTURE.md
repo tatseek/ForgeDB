@@ -58,13 +58,15 @@ Rules that hold regardless of milestone:
 
 ## Request lifecycle
 
-Today only `GET /health` exists, but the layering it establishes is the one later
-routes must follow:
+Layers are listed outermost first: a request meets them in this order. CORS sits
+outside the body limit, because a preflight carries no body, and inside tracing,
+so a preflight is logged like any other request.
 
 ```
 TCP accept
-  -> RequestBodyLimitLayer      (bounded before any parsing)
   -> TraceLayer                 (structured span; never records bodies)
+  -> CorsLayer                  (absent entirely until origins are configured)
+  -> RequestBodyLimitLayer      (bounded before any parsing)
   -> route match
   -> handler
        -> schema lookup          (identifier validation)

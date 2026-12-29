@@ -15,9 +15,10 @@ and validated path to PostgreSQL.
 > a one-command migration to PostgreSQL that verifies every row it moved, and
 > a command-line tool for the operational surface.
 >
-> **It has not been audited. There is no TLS, and no CORS** — so a browser
-> application on another origin cannot call it at all. ForgeDB binds loopback
-> by default; put a reverse proxy in front of it or do not expose it. See
+> **It has not been audited, and there is no TLS.** ForgeDB binds loopback
+> by default; put a reverse proxy in front of it or do not expose it. A browser
+> application on another origin can call it once its origin is listed in
+> `server.cors_allowed_origins`, which is empty until an operator fills it. See
 > [`docs/SECURITY.md`](docs/SECURITY.md) for the implemented controls and the
 > deliberate trade-offs, [`docs/ROADMAP.md`](docs/ROADMAP.md) for what is being
 > built, and [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md) for what is
@@ -191,6 +192,25 @@ wipe a table ([ADR-0009](docs/DECISIONS.md)).
 PostgreSQL and has no SQLite equivalent, so ForgeDB returns 501 rather than
 quietly storing a float ([ADR-0007](docs/DECISIONS.md)).
 
+### Calling it from a browser
+
+Cross-origin requests are refused until an operator says otherwise:
+
+```toml
+[server]
+cors_allowed_origins = ["https://app.example.com", "http://localhost:5173"]
+```
+
+An empty list — the default — sends no CORS header at all. An origin is allowed
+because it is on this list, never because the request carried it, and
+`Access-Control-Allow-Credentials` is never sent: tokens travel in the
+`Authorization` header, not in cookies. An entry a browser could never send (a
+trailing slash, a written-out `:443`, a `*.example.com` wildcard) stops the
+server at startup rather than becoming a policy that silently matches nothing.
+
+Being listed grants nothing. Authentication and every row-level security policy
+run exactly as they do for `curl` ([ADR-0026](docs/DECISIONS.md)).
+
 ### Not implemented yet
 
 Boolean composition (`and`/`or`/`not`), bulk insert, upsert, resource embedding,
@@ -198,8 +218,10 @@ Boolean composition (`and`/`or`/`not`), bulk insert, upsert, resource embedding,
 rows. These are absent rather than half-working: an unsupported request shape
 returns an actionable error instead of being guessed at.
 
-Also absent: **TLS**, **CORS**, OAuth providers, magic links, MFA, email
-delivery, an audit log, and rate limiting on the data API.
+Also absent: **TLS**, OAuth providers, magic links, MFA, email
+delivery, an audit log, and rate limiting on the data API. CORS is supported but
+off until configured, and has no credentials mode — tokens travel in headers,
+never cookies ([ADR-0026](docs/DECISIONS.md)).
 [`docs/ROADMAP.md`](docs/ROADMAP.md) lists the full set, so nobody has to read
 the code to find out.
 
@@ -281,6 +303,7 @@ the repository root. Precedence is defaults < file < environment.
 | `server.port` | `FORGEDB_SERVER_PORT` | `8080` |
 | `server.max_body_bytes` | `FORGEDB_SERVER_MAX_BODY_BYTES` | `1048576` |
 | `server.shutdown_grace_seconds` | `FORGEDB_SERVER_SHUTDOWN_GRACE_SECONDS` | `10` |
+| `server.cors_allowed_origins` | `FORGEDB_SERVER_CORS_ALLOWED_ORIGINS` | `[]` (CORS off) |
 | `database.path` | `FORGEDB_DATABASE_PATH` | `forgedb.db` |
 | `database.migrations_path` | `FORGEDB_DATABASE_MIGRATIONS_PATH` | `migrations` |
 | `database.busy_timeout_ms` | `FORGEDB_DATABASE_BUSY_TIMEOUT_MS` | `5000` |
@@ -315,7 +338,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-273 tests, including property-based suites over the binding and canonicalisation
+302 tests, including property-based suites over the binding and canonicalisation
 invariants, a log-capture test that fails if any credential reaches the log, and
 a durability test that kills a real server and checks every acknowledged row
 survived.

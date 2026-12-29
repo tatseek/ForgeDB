@@ -6,11 +6,13 @@ use std::time::Duration;
 use axum::Router;
 use axum::routing::{get, post};
 use forgedb_core::config::ServerConfig;
+use forgedb_core::cors::CorsPolicy;
 use tokio::net::TcpListener;
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::trace::TraceLayer;
 
 use crate::auth;
+use crate::cors;
 use crate::data;
 use crate::health::health;
 use crate::state::AppState;
@@ -34,6 +36,13 @@ pub enum ServeError {
     /// The bound address could not be read back from the listener.
     #[error("could not read local address")]
     LocalAddr(#[source] std::io::Error),
+    /// `server.cors_allowed_origins` does not describe a usable policy.
+    #[error("server.cors_allowed_origins is not usable")]
+    Cors {
+        /// Which entry was refused, and why.
+        #[source]
+        source: forgedb_core::cors::OriginError,
+    },
 }
 
 /// Builds the ForgeDB router.
@@ -41,8 +50,8 @@ pub enum ServeError {
 /// Every route must be reachable only through this function, so that
 /// cross-cutting layers — body limits now, authentication and policy
 /// enforcement later — cannot be bypassed by an alternate entry point.
-pub fn router(config: &ServerConfig, state: AppState) -> Router {
-    Router::new()
+pub fn router(config: &ServerConfig, policy: &CorsPolicy, state: AppState) -> Router {
+    let router = Router::new()
         .route("/health", get(health))
         .route("/auth/v1/signup", post(auth::signup))
         .route("/auth/v1/token", post(auth::token))
@@ -59,8 +68,18 @@ pub fn router(config: &ServerConfig, state: AppState) -> Router {
                 .fallback(data::method_not_allowed),
         )
         .with_state(state)
-        .layer(RequestBodyLimitLayer::new(config.max_body_bytes))
-        .layer(TraceLayer::new_for_http())
+        .layer(RequestBodyLimitLayer::new(config.max_body_bytes));
+
+    // Outside the body limit, so a preflight — which carries no body — is
+    // answered without reference to it; inside tracing, so preflights are
+    // logged like any other request. `None` when CORS is off, and then no
+    // header is added anywhere.
+    let router = match cors::layer(policy) {
+        Some(layer) => router.layer(layer),
+        None => router,
+    };
+
+    router.layer(TraceLayer::new_for_http())
 }
 
 /// A bound, not-yet-serving ForgeDB HTTP server.
@@ -77,13 +96,19 @@ impl Server {
     /// Binding separately from serving lets callers report the real port — which
     /// matters when the config requests port 0 — before traffic starts.
     pub async fn bind(config: &ServerConfig, state: AppState) -> Result<Self, ServeError> {
+        // Already validated as the config loaded; re-parsing here keeps the
+        // policy next to the layer that applies it, and a flag that bypassed
+        // the loader cannot smuggle a malformed origin through.
+        let policy = forgedb_core::cors::policy(&config.cors_allowed_origins)
+            .map_err(|source| ServeError::Cors { source })?;
+
         let addr = SocketAddr::new(config.host, config.port);
         let listener = TcpListener::bind(addr)
             .await
             .map_err(|source| ServeError::Bind { addr, source })?;
         Ok(Self {
             listener,
-            router: router(config, state),
+            router: router(config, &policy, state),
             shutdown_grace: Duration::from_secs(config.shutdown_grace_seconds),
         })
     }

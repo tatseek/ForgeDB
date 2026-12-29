@@ -67,6 +67,37 @@
 | `reset` refuses a file ForgeDB did not create | `reset::identify` | `cli.rs::reset_refuses_a_file_forgedb_did_not_create` |
 | `reset` refuses without a terminal unless `--yes` | `reset::confirm` | `cli.rs::reset_refuses_without_a_terminal_and_changes_nothing` |
 | An acknowledged write survives a killed process | WAL + per-request commit | `cli.rs::a_killed_server_keeps_every_row_it_acknowledged` |
+| CORS sends no header until an origin is configured | `cors::layer` returns `None` | `cors.rs::cors_is_off_until_an_origin_is_configured` |
+| An unlisted origin is never granted access | `AllowOrigin::list`, never reflection | `cors.rs::an_origin_that_is_not_listed_gets_no_permission` |
+| A listed origin still passes every auth and policy check | CORS is a browser rule, not a gate | `cors.rs::an_allowed_origin_still_has_to_authenticate` |
+| `Access-Control-Allow-Credentials` is never sent | never set; [ADR-0026](DECISIONS.md) | `cors.rs::credentials_are_never_allowed` |
+| An origin a browser could never send refuses to start | `forgedb_core::cors::parse` | `cors.rs` (12 cases), `cors.rs::binding_refuses_a_policy_that_could_never_match` |
+
+## Cross-origin access
+
+CORS decides what a *browser* lets a script on another origin read. It grants
+nothing: authentication, the service-role check and every row-level security
+policy run exactly as they would for `curl`. An operator who adds their front
+end to `server.cors_allowed_origins` has not given it access to any data.
+
+Four properties, each enforced in code rather than documented as advice:
+
+- **Off until configured.** The default is `[]`, which produces no layer and no
+  header — not an empty policy.
+- **Never reflected.** An origin is allowed because it is on the list. `*` is
+  supported alone, and logs a warning at every startup naming what it permits;
+  listing it alongside other origins is a load error.
+- **No credentials.** Tokens travel in the `Authorization` and `apikey` headers,
+  which a page must add deliberately and can only add if it already holds the
+  token. There is no cookie, so there is nothing ambient to allow.
+- **A malformed origin stops startup.** A trailing slash, a written-out `:443`,
+  a wildcard subdomain, userinfo, a non-HTTP scheme or a repeated entry are each
+  refused by name, because every one of them would otherwise be a policy that
+  silently matches nothing.
+
+Allowed methods, allowed request headers and the 600-second preflight max-age
+follow from what the router serves and what the handlers read, so none of them
+is configurable. See [ADR-0026](DECISIONS.md).
 
 ## Secret handling
 
@@ -129,9 +160,9 @@ does not trust. It has not been audited.
 Absent, and relevant to anyone considering otherwise:
 
 - No TLS. Put a reverse proxy in front of it, or do not expose it.
-- **No CORS.** A browser application on another origin cannot call ForgeDB:
-  the preflight fails. This is a gap, not a protection — do not mistake it for
-  one. Server-side callers, native apps and `curl` are unaffected.
+- No CORS credentials mode and no wildcard subdomains. Cross-origin access is
+  available, but only for origins listed verbatim, and never with cookies; see
+  *Cross-origin access* above.
 - No OAuth providers, magic links, MFA or email delivery.
 - No restrictive policies, and no `FORCE ROW LEVEL SECURITY` equivalent
   (`RLS_DESIGN.md` lists the full set of omissions).

@@ -27,11 +27,12 @@ A table with no policy is **unrestricted**: row-level security is opt in, per
 table, through a migration. Until a project enables it, any caller can read and
 write that table — which is why ForgeDB binds loopback by default.
 
-**A browser application on another origin cannot call ForgeDB**: there is no
-CORS support, so the preflight fails. Server-side callers, native applications
-and `curl` are unaffected. This is the most likely surprise for anyone
-evaluating ForgeDB against Supabase, so it is stated here rather than
-discovered.
+**A browser application on another origin is refused until its origin is
+listed.** `server.cors_allowed_origins` is empty by default, and an empty list
+sends no CORS headers at all, so the preflight fails. Add the origin and it
+works; there is no credentials mode, because ForgeDB authenticates with headers
+rather than cookies. Server-side callers, native applications and `curl` are
+unaffected either way. See [ADR-0026](DECISIONS.md).
 
 ### Reference evidence
 
@@ -53,6 +54,10 @@ listed under known differences.
 | Request body size limit | PostgREST has no equivalent default | Supported | `forgedb-rest/tests/health.rs::oversized_body_is_rejected` | Returns 413 above `server.max_body_bytes` | DoS |
 | Health reports database reachability | n/a | Supported | `health.rs::health_reports_ok_with_a_reachable_database` | 503 + `degraded` when unreachable | reliability |
 | Health does not disclose the database path | n/a | Supported | `health.rs::health_does_not_disclose_the_database_path` | — | disclosure |
+| CORS off until origins are configured | n/a (ForgeDB-specific) | Supported | `cors.rs::cors_is_off_until_an_origin_is_configured` | No comparison with PostgREST's default is claimed; none was measured | cross-origin read |
+| An unlisted origin is never allowed | n/a | Supported | `cors.rs::an_origin_that_is_not_listed_gets_no_permission` | No reflection, no wildcard subdomains | cross-origin read |
+| CORS grants no access of its own | n/a | Supported | `cors.rs::an_allowed_origin_still_has_to_authenticate` | Auth and RLS run unchanged | privilege escalation |
+| `Access-Control-Allow-Credentials` never sent | n/a | Supported | `cors.rs::credentials_are_never_allowed` | No cookie authentication exists | CSRF |
 
 ## REST data API
 

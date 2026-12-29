@@ -1050,3 +1050,71 @@ the printed key back out and asserts it appears in no file the command wrote,
 and that two runs do not produce the same one.
 
 [ADR-0001]: #adr-0001--configuration-is-toml-plus-a-fixed-set-of-environment-overrides
+
+---
+
+## ADR-0026 — CORS is off by default, never reflects, and never allows credentials
+
+**Date:** 2026-12-30 · **Status:** Accepted
+
+### Context
+
+ForgeDB serves a browser-shaped API, and until now it sent no CORS headers at
+all. That is safe and unusable together: a page on `http://localhost:3000`
+talking to a server on `http://localhost:8080` is refused by the browser, which
+is the first thing anyone building a front end hits.
+
+The usual fix is the wrong one. A server that echoes back whatever `Origin` it
+was sent — reflection — has no policy; it is `*` written in a way that looks
+deliberate. And `Access-Control-Allow-Credentials: true` alongside reflection is
+the classic account-takeover shape: any site a signed-in user visits can read
+their data.
+
+### Decision
+
+Four rules, all enforced in code rather than documented as advice:
+
+1. **Off unless configured.** `server.cors_allowed_origins` defaults to `[]`,
+   and an empty list produces no layer at all — not an inert one. A server with
+   no browser front end behaves exactly as it did before this existed.
+2. **No reflection, ever.** An origin is allowed because the operator listed it.
+   `*` is supported, alone, and logs a warning at startup naming what it
+   permits; combining it with other entries is an error, because that
+   combination means the operator believes it restricts something.
+3. **No credentials.** ForgeDB authenticates with the `Authorization` and
+   `apikey` headers, which a page must add deliberately and can only add if it
+   already holds the token. There is no cookie, so there is no ambient
+   credential to allow — and the absence is what keeps `*` merely noisy rather
+   than dangerous.
+4. **A malformed origin is a startup error, not a miss.**
+   `https://app.example.com/` is not an origin and no browser will send it.
+   Accepting it quietly would give an operator a policy that matches nothing
+   while looking exactly like one that works. The same applies to a written-out
+   default port (`:443`), a wildcard subdomain, userinfo, a non-HTTP scheme and
+   a repeated entry. Each error names the fix.
+
+Methods, allowed request headers and the 600-second preflight max-age are fixed
+rather than configurable: they follow from what the router serves and what the
+handlers read, so a configurable value could only ever be wrong.
+
+### Alternatives considered
+
+- **Reflect the `Origin` when a list is configured.** Equivalent to the list
+  only until someone makes a mistake, and indistinguishable from `*` in a
+  packet capture.
+- **Support `*.example.com`.** Requires inventing a matching rule, and the rule
+  is where the bugs live. The error for a wildcard host says to list the
+  origins instead.
+- **Accept a trailing slash and strip it.** Hides the mistake rather than
+  fixing the operator's mental model, and leaves every other near-miss —
+  `:443`, a path, mixed case — still silently broken.
+
+### Consequences
+
+CORS cannot grant access to anything: every authentication and row-level
+security check runs unchanged, which
+`forgedb-rest/tests/cors.rs::an_allowed_origin_still_has_to_authenticate`
+asserts directly against a table with a policy. An operator with a typo gets a
+refusal at startup instead of a browser error later. An operator who genuinely
+wants a public API types `"*"` and sees a warning in the log every time the
+server starts.

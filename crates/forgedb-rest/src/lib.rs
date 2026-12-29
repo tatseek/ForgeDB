@@ -6,6 +6,7 @@
 
 pub mod auth;
 pub mod bootstrap;
+pub mod cors;
 pub mod data;
 pub mod error;
 pub mod health;

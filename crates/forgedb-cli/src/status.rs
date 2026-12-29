@@ -66,6 +66,7 @@ pub async fn run(
                 "host": config.server.host.to_string(),
                 "port": config.server.port,
                 "loopback_only": config.server.host.is_loopback(),
+                "cors_allowed_origins": config.server.cors_allowed_origins,
             },
             "database": {
                 "path": config.database.path.display().to_string(),
@@ -119,6 +120,10 @@ pub async fn run(
         } else {
             "  (REACHABLE FROM THE NETWORK — there is no TLS)"
         }
+    );
+    println!(
+        "  cors          {}",
+        describe_cors(&config.server.cors_allowed_origins)
     );
     println!();
 
@@ -232,6 +237,30 @@ async fn read_protected_tables(db: &Database) -> Vec<String> {
 }
 
 /// Joins names, with a count, so a wide schema does not fill the screen.
+/// One line describing the cross-origin policy.
+///
+/// Says what a browser is allowed, not what the file contains, because the two
+/// differ in exactly the case that matters: an empty list is not "no origins
+/// configured" but "no CORS header is sent at all".
+fn describe_cors(origins: &[String]) -> String {
+    match forgedb_core::cors::policy(origins) {
+        Ok(forgedb_core::cors::CorsPolicy::Disabled) => {
+            "off (no CORS header is sent; a browser on another origin is refused)".to_owned()
+        }
+        Ok(forgedb_core::cors::CorsPolicy::AnyOrigin) => {
+            "* — ANY ORIGIN MAY READ ANY RESPONSE THIS SERVER GIVES".to_owned()
+        }
+        Ok(forgedb_core::cors::CorsPolicy::Origins(allowed)) => summarise(
+            &allowed
+                .iter()
+                .map(|origin| origin.as_str().to_owned())
+                .collect::<Vec<_>>(),
+        ),
+        // `start` would refuse this config; saying so is more use than a count.
+        Err(error) => format!("INVALID — the server will not start: {error}"),
+    }
+}
+
 fn summarise(names: &[String]) -> String {
     const SHOWN: usize = 8;
     if names.is_empty() {

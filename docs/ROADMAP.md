@@ -107,13 +107,26 @@ accepted on insert, and a `DEFAULT CURRENT_TIMESTAMP` that broke ordering and
 range filters. Fixed, with regression tests and
 [ADR-0022](DECISIONS.md)/[ADR-0023](DECISIONS.md).
 
+### After the chunks
+
+**Cross-origin resource sharing** ✅ — `server.cors_allowed_origins`, empty by
+default. The policy never reflects the request's `Origin`, never sends
+`Access-Control-Allow-Credentials`, and refuses at startup any entry a browser
+could not send, so a typo is an error rather than a policy that silently matches
+nothing. 29 tests across `forgedb-core/src/cors.rs`, `forgedb-cli/tests/cli.rs` and
+`forgedb-rest/tests/cors.rs`, one of which asserts directly that a listed origin
+still has to authenticate and still meets every policy
+([ADR-0026](DECISIONS.md)). Total: 302 tests.
+
 ## What is not built
 
 Scope that remains deliberately absent, so nobody has to read the code to find
 out:
 
-- **No TLS, and no CORS.** A browser application on another origin cannot call
-  ForgeDB at all. Server-side callers, native apps and `curl` are fine.
+- **No TLS.** Put a reverse proxy in front of ForgeDB, or do not expose it.
+- **No CORS credentials mode, and no wildcard subdomains.** Cross-origin access
+  works, but only for origins listed verbatim in `server.cors_allowed_origins`,
+  and never with cookies ([ADR-0026](DECISIONS.md)).
 - **No bulk insert, no upsert, no resource embedding**, and no boolean
   composition (`and`/`or`/`not`) in the query grammar.
 - **No OAuth, magic links, MFA or email delivery.**

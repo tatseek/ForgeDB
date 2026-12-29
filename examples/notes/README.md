@@ -61,7 +61,8 @@ versioned and reviewed alongside the schema they protect.
 12. Refreshing a session
 13. **Refused:** replaying the spent refresh token
 14. The service role bypassing policy
-15. `forgedb status` and `forgedb inspect`
+15. A browser on another origin: allowed, refused, and granted nothing by it
+16. `forgedb status` and `forgedb inspect`
 
 ## Then try
 
@@ -73,11 +74,25 @@ forgedb migrate postgres --dry-run  # the PostgreSQL schema this becomes
 forgedb reset                       # throw it away and rebuild from migrations
 ```
 
-## Not shown, because it does not work yet
+## Calling this from a browser
 
-A browser application on another origin **cannot** call ForgeDB: there is no
-CORS support, so the preflight fails. Server-side callers, native apps and
-`curl` are fine. See `docs/COMPATIBILITY.md`.
+Most of the walkthrough is `curl`, which no browser rule applies to. Step 15 is
+the exception: `forgedb.toml` here lists one origin,
 
-There is also no TLS. Everything here is loopback, which is where ForgeDB
-belongs until it is put behind a reverse proxy.
+```toml
+[server]
+cors_allowed_origins = ["http://localhost:5173"]
+```
+
+and the step shows a preflight from it being answered, the same preflight from
+`https://not-listed.example` getting nothing, and an unauthenticated request
+from the *listed* origin still being refused — because CORS decides what a
+browser may read, not what the server will serve.
+
+Scheme, host and port, with no trailing slash: ForgeDB refuses to start on an
+entry a browser would never send, rather than leaving a policy that matches
+nothing. The access token goes in the `Authorization` header exactly as it does
+elsewhere; there is no cookie mode. See `docs/SECURITY.md`.
+
+There is no TLS. Everything here is loopback, which is where ForgeDB belongs
+until it is put behind a reverse proxy.

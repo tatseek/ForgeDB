@@ -179,6 +179,45 @@ async fn status_reports_applied_migrations_and_protected_tables() {
 }
 
 #[tokio::test]
+async fn status_says_what_a_browser_is_allowed_not_what_the_file_says() {
+    let dir = project().await;
+
+    // A fresh project sends no CORS header at all, and saying "none configured"
+    // would leave an operator guessing which of the two that means.
+    let printed = stdout(&run(dir.path(), &["status"]));
+    assert!(printed.contains("cors"), "{printed}");
+    assert!(printed.contains("off"), "{printed}");
+
+    let config = dir.path().join("forgedb.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(
+        &config,
+        text.replace(
+            "cors_allowed_origins = []",
+            r#"cors_allowed_origins = ["https://app.example.com"]"#,
+        ),
+    )
+    .unwrap();
+    let printed = stdout(&run(dir.path(), &["status"]));
+    assert!(printed.contains("https://app.example.com"), "{printed}");
+
+    // And a policy that would stop `start` is reported as such rather than
+    // being listed as if it worked.
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(
+        &config,
+        text.replace("https://app.example.com", "https://app.example.com/"),
+    )
+    .unwrap();
+    let output = run(dir.path(), &["status"]);
+    let printed = format!("{}{}", stdout(&output), stderr(&output));
+    assert!(
+        printed.contains("INVALID") || printed.contains("cors_allowed_origins"),
+        "a malformed origin must be called out: {printed}"
+    );
+}
+
+#[tokio::test]
 async fn status_never_prints_a_secret_only_whether_it_is_set() {
     let dir = project().await;
     let output = Command::new(FORGEDB)

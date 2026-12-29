@@ -50,6 +50,14 @@ pub struct ServerConfig {
     pub max_body_bytes: usize,
     /// How long to wait for in-flight requests during graceful shutdown.
     pub shutdown_grace_seconds: u64,
+    /// Browser origins allowed to make cross-origin requests.
+    ///
+    /// Empty — the default — sends no CORS headers at all, so a browser on
+    /// another origin is refused by the browser itself. Each entry is an
+    /// origin and nothing more: `https://app.example.com`, no trailing slash
+    /// and no path. A single `"*"` allows any origin; see
+    /// [`crate::cors`] for why that is a decision rather than a shortcut.
+    pub cors_allowed_origins: Vec<String>,
 }
 
 /// Embedded database settings.
@@ -106,6 +114,8 @@ impl Default for ServerConfig {
             port: 8080,
             max_body_bytes: 1024 * 1024,
             shutdown_grace_seconds: 10,
+            // Off: a fresh project answers no browser on another origin.
+            cors_allowed_origins: Vec::new(),
         }
     }
 }
@@ -200,6 +210,17 @@ impl Config {
             self.server.shutdown_grace_seconds = raw.parse().map_err(|_| {
                 Error::config_value("server.shutdown_grace_seconds", "expected a second count")
             })?;
+        }
+        if let Some(raw) = get("SERVER_CORS_ALLOWED_ORIGINS") {
+            // Comma-separated, because an environment variable has no lists.
+            // An empty value means "allow nothing", which is how an operator
+            // turns CORS off for one deployment without editing the file.
+            self.server.cors_allowed_origins = raw
+                .split(',')
+                .map(str::trim)
+                .filter(|entry| !entry.is_empty())
+                .map(str::to_owned)
+                .collect();
         }
         if let Some(raw) = get("DATABASE_PATH") {
             self.database.path = PathBuf::from(raw);
@@ -301,6 +322,11 @@ impl Config {
         if self.log.filter.trim().is_empty() {
             return Err(Error::config_value("log.filter", "must not be empty"));
         }
+        // A malformed origin would be a policy that silently matches nothing,
+        // which is indistinguishable from one that works until it does not.
+        crate::cors::policy(&self.server.cors_allowed_origins).map_err(|error| {
+            Error::config_value("server.cors_allowed_origins", error.to_string())
+        })?;
         Ok(())
     }
 }
@@ -440,5 +466,56 @@ mod tests {
         let mut config = Config::default();
         config.server.port = 0;
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn cors_is_off_until_an_origin_is_configured() {
+        let config = Config::default();
+        assert!(config.server.cors_allowed_origins.is_empty());
+        assert!(
+            !crate::cors::policy(&config.server.cors_allowed_origins)
+                .expect("the default list is valid")
+                .is_enabled()
+        );
+    }
+
+    #[test]
+    fn cors_origins_come_from_a_comma_separated_variable() {
+        let mut config = Config::default();
+        config
+            .apply_env(env(&[(
+                "FORGEDB_SERVER_CORS_ALLOWED_ORIGINS",
+                "https://app.example.com, http://localhost:3000",
+            )]))
+            .expect("overrides apply");
+        assert_eq!(
+            config.server.cors_allowed_origins,
+            ["https://app.example.com", "http://localhost:3000"]
+        );
+        config.validate().expect("a valid list validates");
+    }
+
+    #[test]
+    fn an_empty_cors_variable_turns_cors_off_for_one_deployment() {
+        let mut config = Config::default();
+        config.server.cors_allowed_origins = vec!["https://app.example.com".to_owned()];
+        config
+            .apply_env(env(&[("FORGEDB_SERVER_CORS_ALLOWED_ORIGINS", "")]))
+            .expect("overrides apply");
+        assert!(config.server.cors_allowed_origins.is_empty());
+    }
+
+    #[test]
+    fn validate_refuses_an_origin_a_browser_would_never_send() {
+        // Caught as the config loads rather than at the first request, where it
+        // would look like a policy that works until it does not.
+        let mut config = Config::default();
+        config.server.cors_allowed_origins = vec!["https://app.example.com/".to_owned()];
+        let error = config.validate().expect_err("a trailing slash is refused");
+        let message = error.to_string();
+        assert!(
+            message.contains("server.cors_allowed_origins"),
+            "the error should name the key: {message}"
+        );
     }
 }

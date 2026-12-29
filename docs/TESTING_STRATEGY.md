@@ -19,7 +19,8 @@ suite skips.
 
 | Layer | Location | Count | What it covers |
 |---|---|---|---|
-| Unit | `forgedb-core/src/config.rs` | 10 | Config defaults, parsing, env overrides, validation, secret non-disclosure |
+| Unit | `forgedb-core/src/config.rs` | 14 | Config defaults, parsing, env overrides, validation, secret non-disclosure, CORS keys |
+| Security | `forgedb-core/src/cors.rs` | 12 | Origin parsing and normalisation, every refusal, wildcard handling, duplicates |
 | Unit | `forgedb-db/src/{schema,migrate}.rs` | 3 | Identifier quoting, checksum stability, missing migration directory |
 | Unit | `forgedb-rest/src/prefer.rs` | 4 | `Prefer` header parsing |
 | Integration | `forgedb-db/tests/database.rs` | 11 | CRUD, storage classes, constraints, transactions, concurrency, persistence, busy timeout |
@@ -44,9 +45,10 @@ suite skips.
 | Security | `forgedb-auth/tests/logging.rs` | 2 | No credential reaches the log in a full account lifecycle |
 | Regression | `forgedb-rest/tests/hardening.rs` | 5 | The two Chunk F defects, and the cases next to them |
 | Recovery | `forgedb-db/tests/recovery.rs` | 6 | Unclean shutdown, abandoned transactions, atomic migrations, two handles |
-| CLI | `forgedb-cli/tests/cli.rs` | 18 | Every command through the real binary, including a killed server |
+| CLI | `forgedb-cli/tests/cli.rs` | 19 | Every command through the real binary, including a killed server |
+| Security | `forgedb-rest/tests/cors.rs` | 12 | Off by default, no reflection, near-miss origins, preflight contents, no credentials, CORS grants no access |
 
-Total: 273 passing, 0 ignored. Without a PostgreSQL server, 7 of the 8 live
+Total: 302 passing, 0 ignored. Without a PostgreSQL server, 7 of the 8 live
 migration tests skip with a printed reason; the dry-run test needs no server.
 
 ## Compatibility testing

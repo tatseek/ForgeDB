@@ -84,7 +84,8 @@ forgedb status [--json]
 
 Answers "is this project in the state I think it is?" — configuration in
 effect, where the database is and how big, which migrations have run and which
-have not, which tables have row-level security, and whether each secret is set.
+have not, which tables have row-level security, which browser origins may call
+the server, and whether each secret is set.
 
 **It applies nothing.** A `status` that migrated as a side effect would be a
 trap, and a test asserts it does not create the database.

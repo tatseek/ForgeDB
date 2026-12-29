@@ -9,6 +9,14 @@
 - Bodies are JSON; responses carry `content-type: application/json`.
 - Requests larger than `server.max_body_bytes` (default 1 MiB) are rejected with
   `413 Payload Too Large` before routing or parsing.
+- **Cross-origin requests** carry CORS headers only when the calling origin is
+  listed in `server.cors_allowed_origins`, which is empty by default. A
+  preflight (`OPTIONS` with `Access-Control-Request-Method`) is then answered
+  with the methods below, the request headers `Authorization`, `apikey`,
+  `Content-Type` and `Prefer`, `Access-Control-Expose-Headers: allow`, and a
+  600-second `Access-Control-Max-Age`. `Access-Control-Allow-Credentials` is
+  never sent: tokens travel in headers, not cookies. CORS changes nothing about
+  what is served — every check below still runs ([ADR-0026](DECISIONS.md)).
 
 ### Error format
 

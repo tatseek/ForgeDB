@@ -171,7 +171,32 @@ curl -s -w '\n%{http_code}' -H "apikey: $FORGEDB_SERVICE_ROLE_KEY" \
     "$BASE/rest/v1/notes?select=title&order=created.asc" | tr '\n' ' '
 printf '\n'
 
-step "15. What the operator sees"
+step "15. A browser on another origin"
+note "forgedb.toml lists http://localhost:5173, so a page served there may read"
+note "responses. The preflight a browser sends first is answered:"
+printf '   preflight: '
+curl -s -o /dev/null -D - -X OPTIONS \
+    -H "Origin: http://localhost:5173" \
+    -H "Access-Control-Request-Method: POST" \
+    "$BASE/rest/v1/notes" | tr -d '\r' \
+    | grep -i '^access-control-allow-origin' | sed 's/^/   /' || true
+ALLOWED=$(curl -s -o /dev/null -D - -X OPTIONS \
+    -H "Origin: http://localhost:5173" -H "Access-Control-Request-Method: POST" \
+    "$BASE/rest/v1/notes" | tr -d '\r' | grep -ci '^access-control-allow-origin' || true)
+[ "$ALLOWED" = "1" ] || { echo "EXPECTED the listed origin to be allowed" >&2; exit 1; }
+
+note "Any other origin gets nothing — no reflection, and no wildcard subdomains:"
+DENIED=$(curl -s -o /dev/null -D - -X OPTIONS \
+    -H "Origin: https://not-listed.example" -H "Access-Control-Request-Method: POST" \
+    "$BASE/rest/v1/notes" | tr -d '\r' | grep -ci '^access-control-allow-origin' || true)
+[ "$DENIED" = "0" ] || { echo "EXPECTED an unlisted origin to be refused" >&2; exit 1; }
+note "   https://not-listed.example: no access-control-allow-origin header"
+
+note "And being listed grants nothing: without a token the policy still refuses."
+call GET "/rest/v1/notes" "" ""
+[ "$LAST_STATUS" = "403" ] || { echo "EXPECTED 403, got $LAST_STATUS" >&2; exit 1; }
+
+step "16. What the operator sees"
 show "forgedb status"
 "$FORGEDB" status | sed 's/^/   /'
 show "forgedb inspect --counts"

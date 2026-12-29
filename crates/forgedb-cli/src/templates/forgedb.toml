@@ -12,6 +12,13 @@ host = "127.0.0.1"
 port = 8080
 max_body_bytes = 1048576
 shutdown_grace_seconds = 10
+# Browser origins allowed to read responses. Empty means no CORS headers at
+# all, which is what a server with no browser front end should send. Each entry
+# is scheme, host and optional port, with no trailing slash:
+#   cors_allowed_origins = ["https://app.example.com", "http://localhost:3000"]
+# `["*"]` allows every origin and is logged as a warning at startup. There is
+# deliberately no credentials support; tokens travel in headers, not cookies.
+cors_allowed_origins = []
 
 [database]
 path = "forgedb.db"

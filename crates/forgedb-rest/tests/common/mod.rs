@@ -261,3 +261,57 @@ impl TestServer {
         self.migrate(version, "policies", &sql).await;
     }
 }
+
+/// The value of one response header, matched without regard to case.
+///
+/// HTTP header names are case-insensitive, and nothing guarantees the casing a
+/// layer chooses, so a test that matched exactly would be testing hyperium
+/// rather than ForgeDB.
+pub fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+    head.lines().skip(1).find_map(|line| {
+        let (field, value) = line.split_once(':')?;
+        field
+            .trim()
+            .eq_ignore_ascii_case(name)
+            .then(|| value.trim())
+    })
+}
+
+/// Whether the response carried any CORS header at all.
+pub fn has_any_cors_header(head: &str) -> bool {
+    head.lines()
+        .skip(1)
+        .filter_map(|line| line.split_once(':'))
+        .any(|(field, _)| {
+            field
+                .trim()
+                .to_ascii_lowercase()
+                .starts_with("access-control-")
+        })
+}
+
+/// Builds the same state a [`TestServer`] would and reports whether binding
+/// succeeded, for tests that need to observe `Server::bind` refusing a config.
+pub async fn bind_outcome(server_config: ServerConfig) -> Result<(), forgedb_rest::ServeError> {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db_config = DatabaseConfig {
+        path: dir.path().join("test.db"),
+        ..Default::default()
+    };
+    let db = Database::open(&db_config).await.expect("open database");
+    let auth_config = AuthConfig::default();
+    let lookup = |key: &str| match key {
+        forgedb_auth::SERVICE_ROLE_ENV => Some("test-service-role-key-0123456789abcdef".to_owned()),
+        forgedb_auth::JWT_SECRET_ENV => {
+            Some("test-jwt-secret-long-enough-for-hs256-bind".to_owned())
+        }
+        _ => None,
+    };
+    let auth = forgedb_rest::prepare(&db, &auth_config, &lookup)
+        .await
+        .expect("prepare auth");
+    let state = AppState::new(db.clone(), auth, auth_config.rate_limit_per_minute);
+    let outcome = Server::bind(&server_config, state).await.map(|_| ());
+    db.close().await;
+    outcome
+}
