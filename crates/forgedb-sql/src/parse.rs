@@ -10,12 +10,31 @@
 
 use forgedb_db::Table;
 
-use crate::ast::{Direction, Filter, IsOperand, Nulls, Operator, Ordering, Query, Selection};
+use crate::ast::{
+    Condition, Direction, Filter, IsOperand, Nulls, Operator, Ordering, Query, Selection,
+};
 use crate::error::{QueryError, Result};
 use crate::types::{self, LogicalType};
 
 /// Parameter names that are not filters.
-const RESERVED: [&str; 4] = ["select", "order", "limit", "offset"];
+const RESERVED: [&str; 8] = [
+    "select", "order", "limit", "offset", "and", "or", "not.and", "not.or",
+];
+
+/// How deeply `and=` and `or=` groups may nest.
+///
+/// The parser recurses, and so does dropping the tree it builds, so a depth the
+/// caller controls is a denial-of-service vector rather than a matter of taste.
+/// Eight is far more than a readable query needs and far less than the stack
+/// will take.
+pub const MAX_DEPTH: usize = 8;
+
+/// Which way a group combines its members.
+#[derive(Debug, Clone, Copy)]
+enum Logical {
+    And,
+    Or,
+}
 
 /// Parses query parameters against a table's schema.
 ///
@@ -23,6 +42,7 @@ const RESERVED: [&str; 4] = ["select", "order", "limit", "offset"];
 /// so a request can never ask for an unbounded result set.
 pub fn parse_query(table: &Table, params: &[(String, String)], max_limit: usize) -> Result<Query> {
     let mut query = Query::default();
+    let mut terms: Vec<Condition> = Vec::new();
 
     for (key, raw) in params {
         match key.as_str() {
@@ -36,12 +56,29 @@ pub fn parse_query(table: &Table, params: &[(String, String)], max_limit: usize)
                 query.limit = Some(limit);
             }
             "offset" => query.offset = Some(parse_bound("offset", raw)?),
-            _ => query.filters.push(parse_filter(table, key, raw)?),
+            "and" => terms.push(parse_group(table, Logical::And, false, key, raw, 1)?),
+            "or" => terms.push(parse_group(table, Logical::Or, false, key, raw, 1)?),
+            "not.and" => terms.push(parse_group(table, Logical::And, true, key, raw, 1)?),
+            "not.or" => terms.push(parse_group(table, Logical::Or, true, key, raw, 1)?),
+            _ => terms.push(parse_filter(table, key, raw)?),
         }
     }
 
-    debug_assert!(RESERVED.len() == 4);
+    // Several parameters still combine with AND, exactly as several flat
+    // filters always have. `?a=eq.1&or=(b.eq.2,c.eq.3)` means `a AND (b OR c)`.
+    query.condition = combine(terms);
+
+    debug_assert!(RESERVED.len() == 8);
     Ok(query)
+}
+
+/// Combines the top-level terms, without inventing a node for the common cases.
+fn combine(mut terms: Vec<Condition>) -> Option<Condition> {
+    match terms.len() {
+        0 => None,
+        1 => Some(terms.remove(0)),
+        _ => Some(Condition::All(terms)),
+    }
 }
 
 /// Parses `select=id,name`.
@@ -130,8 +167,145 @@ fn parse_bound(parameter: &str, raw: &str) -> Result<usize> {
     })
 }
 
-/// Parses `column=operator.operand`.
-fn parse_filter(table: &Table, key: &str, raw: &str) -> Result<Filter> {
+/// Parses a group: `and=(a.eq.1,b.eq.2)`, and the `or` and `not.` variants.
+///
+/// `depth` counts groups, not members, and is checked before recursing rather
+/// than after, so a query that is too deep is refused without ever building the
+/// tree that would be too deep to drop.
+fn parse_group(
+    table: &Table,
+    logical: Logical,
+    negated: bool,
+    parameter: &str,
+    raw: &str,
+    depth: usize,
+) -> Result<Condition> {
+    if depth > MAX_DEPTH {
+        return Err(QueryError::FilterTooDeep { maximum: MAX_DEPTH });
+    }
+
+    let inner = raw
+        .trim()
+        .strip_prefix('(')
+        .and_then(|rest| rest.strip_suffix(')'))
+        .ok_or_else(|| QueryError::InvalidGroup {
+            parameter: parameter.to_owned(),
+            reason: "expected a parenthesised list, for example or=(a.eq.1,b.eq.2)".to_owned(),
+        })?;
+
+    if inner.trim().is_empty() {
+        // An empty group has no meaning: `and=()` is true and `or=()` is false,
+        // and neither is what anyone meant to write.
+        return Err(QueryError::InvalidGroup {
+            parameter: parameter.to_owned(),
+            reason: "a group must contain at least one condition".to_owned(),
+        });
+    }
+
+    let parts = split_terms(inner).ok_or_else(|| QueryError::InvalidGroup {
+        parameter: parameter.to_owned(),
+        reason: "unbalanced parentheses or quotes".to_owned(),
+    })?;
+
+    let mut members = Vec::with_capacity(parts.len());
+    for part in parts {
+        members.push(parse_element(table, &part, depth)?);
+    }
+
+    let group = match logical {
+        Logical::And => Condition::All(members),
+        Logical::Or => Condition::Any(members),
+    };
+    Ok(if negated {
+        Condition::Not(Box::new(group))
+    } else {
+        group
+    })
+}
+
+/// Parses one member of a group: either a nested group or `column.operator.operand`.
+fn parse_element(table: &Table, text: &str, depth: usize) -> Result<Condition> {
+    let text = text.trim();
+
+    // A nested group is written without the `=`: `or=(a.eq.1,and(b.eq.2,c.eq.3))`.
+    // The `(` is what distinguishes a group from a column whose name merely
+    // starts with these letters, such as `order_total`.
+    for (prefix, logical, negated) in [
+        ("not.and", Logical::And, true),
+        ("not.or", Logical::Or, true),
+        ("and", Logical::And, false),
+        ("or", Logical::Or, false),
+    ] {
+        if let Some(rest) = strip_prefix_ignoring_case(text, prefix)
+            && rest.starts_with('(')
+        {
+            return parse_group(table, logical, negated, prefix, rest, depth + 1);
+        }
+    }
+
+    let (column, body) = text
+        .split_once('.')
+        .ok_or_else(|| QueryError::InvalidGroup {
+            parameter: text.to_owned(),
+            reason: "expected column.operator.value, for example name.eq.sam".to_owned(),
+        })?;
+    parse_filter(table, column, body)
+}
+
+/// Splits a group's members on commas that are not nested or quoted.
+///
+/// Unlike [`split_list`], the quotes are *kept*: a member such as
+/// `id.in.("a,b",c)` is parsed again further down, and that parse needs them.
+fn split_terms(inner: &str) -> Option<Vec<String>> {
+    let mut terms = Vec::new();
+    let mut current = String::new();
+    let mut depth = 0usize;
+    let mut quoted = false;
+    let mut chars = inner.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' if quoted && chars.peek() == Some(&'"') => {
+                current.push('"');
+                current.push('"');
+                chars.next();
+            }
+            '"' => {
+                quoted = !quoted;
+                current.push('"');
+            }
+            '(' if !quoted => {
+                depth += 1;
+                current.push(ch);
+            }
+            ')' if !quoted => {
+                depth = depth.checked_sub(1)?;
+                current.push(ch);
+            }
+            ',' if !quoted && depth == 0 => terms.push(std::mem::take(&mut current)),
+            other => current.push(other),
+        }
+    }
+
+    if quoted || depth != 0 {
+        return None;
+    }
+    terms.push(current);
+    Some(terms)
+}
+
+/// Case-insensitive [`str::strip_prefix`], for keywords only.
+fn strip_prefix_ignoring_case<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = text.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix)
+        .then(|| &text[prefix.len()..])
+}
+
+/// Parses `[not.]operator.operand` against a named column.
+///
+/// Negation is a wrapper rather than a flag on [`Operator`], so every operator
+/// gains `not.` at once and no generator has to remember to check for it.
+fn parse_filter(table: &Table, key: &str, raw: &str) -> Result<Condition> {
     let column = table.column(key).ok_or_else(|| QueryError::UnknownColumn {
         table: table.name().to_owned(),
         column: key.to_owned(),
@@ -139,8 +313,14 @@ fn parse_filter(table: &Table, key: &str, raw: &str) -> Result<Filter> {
     let logical = LogicalType::of(column)?;
     let name = column.name();
 
+    // `is.not.null` keeps its own `not`: only a leading one negates the filter.
+    let (negated, body) = match strip_prefix_ignoring_case(raw, "not.") {
+        Some(rest) => (true, rest),
+        None => (false, raw),
+    };
+
     let (operator_text, operand) =
-        raw.split_once('.')
+        body.split_once('.')
             .ok_or_else(|| QueryError::MalformedFilter {
                 parameter: key.to_owned(),
                 reason: "expected operator.value, for example eq.42".to_owned(),
@@ -164,9 +344,14 @@ fn parse_filter(table: &Table, key: &str, raw: &str) -> Result<Filter> {
         }
     };
 
-    Ok(Filter {
+    let filter = Condition::Filter(Filter {
         column: name.to_owned(),
         operator,
+    });
+    Ok(if negated {
+        Condition::Not(Box::new(filter))
+    } else {
+        filter
     })
 }
 

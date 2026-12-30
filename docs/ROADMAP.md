@@ -128,6 +128,18 @@ without checking who is on the other end ([ADR-0027](DECISIONS.md),
 [ADR-0028](DECISIONS.md)). 27 tests, including a real migration over a verified
 connection. Total: 329 tests.
 
+**Boolean composition** ✅ — `and=(...)`, `or=(...)`, their `not.` forms, and
+`not.` on any operator. Groups nest eight levels deep; past that a request is
+refused, because the parser recurses on text the caller controls.
+
+The caller's condition is parsed into a tree of its own and bracketed before
+the policy predicate is ANDed onto it. That is the whole feature: `AND` binds
+tighter than `OR`, so an unbracketed disjunction would have returned every row
+matching its first branch regardless of row-level security, with a 200 and no
+sign of a fault ([ADR-0029](DECISIONS.md)). 23 tests, two of which were
+confirmed to fail — one by returning another account's row — when the brackets
+are taken away. Total: 358 tests.
+
 ## What is not built
 
 Scope that remains deliberately absent, so nobody has to read the code to find
@@ -142,8 +154,7 @@ out:
 - **No CORS credentials mode, and no wildcard subdomains.** Cross-origin access
   works, but only for origins listed verbatim in `server.cors_allowed_origins`,
   and never with cookies ([ADR-0026](DECISIONS.md)).
-- **No bulk insert, no upsert, no resource embedding**, and no boolean
-  composition (`and`/`or`/`not`) in the query grammar.
+- **No bulk insert, no upsert and no resource embedding.**
 - **No OAuth, magic links, MFA or email delivery.**
 - **No restrictive policies** and no `FORCE ROW LEVEL SECURITY` equivalent.
 - **No audit log**, and no rate limiting on the data API.

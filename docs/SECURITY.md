@@ -27,6 +27,9 @@
 | Filter operands validated against column types | `forgedb-sql::types` | `grammar.rs::filter_operands_are_validated_against_the_column_type` |
 | `LIKE` patterns escape literal wildcards | `forgedb-sql::parse` | `grammar.rs::like_patterns_translate_wildcards_and_escape_literals` |
 | Unfiltered `PATCH`/`DELETE` refused | `forgedb-sql::build` | `query.rs::unfiltered_mutations_are_refused` |
+| A caller's `or` group is bracketed before a policy is ANDed on | `build::render_condition` | `rls.rs::an_or_group_cannot_widen_a_policy` |
+| A negated filter cannot reach rows a policy forbids | `build::render_condition` | `rls.rs::a_negated_filter_cannot_widen_a_policy` |
+| Filter nesting capped so the parser cannot be driven to recurse | `parse::MAX_DEPTH` | `query.rs::a_group_nested_past_the_cap_is_refused` |
 | Result sets bounded at 1000 rows | `data::MAX_LIMIT` | `grammar.rs::generated_sql_binds_every_value` |
 | Passwords hashed with Argon2id and a random salt | `forgedb-auth::password` | `secrets.rs::a_hash_is_salted_and_verifies_only_the_right_password` |
 | A corrupt stored hash verifies nothing | `password::verify` | `secrets.rs::a_corrupt_stored_hash_verifies_nothing` |

@@ -68,6 +68,25 @@ pub enum QueryError {
     #[error("`in.` expects a parenthesised list, for example in.(a,b,c)")]
     InvalidInList,
 
+    /// An `and=`/`or=` group could not be read.
+    #[error("`{parameter}` is not a valid group: {reason}")]
+    InvalidGroup {
+        /// The group parameter, or the member that was rejected.
+        parameter: String,
+        /// Why it was rejected.
+        reason: String,
+    },
+
+    /// Groups nested more deeply than the parser accepts.
+    ///
+    /// Depth is capped because the parser recurses on caller-supplied text;
+    /// see `parse::MAX_DEPTH`.
+    #[error("filters may not nest more than {maximum} levels deep")]
+    FilterTooDeep {
+        /// The deepest nesting accepted.
+        maximum: usize,
+    },
+
     /// A value did not fit the column's declared type.
     #[error("column `{column}` expects {expected}: {reason}")]
     TypeMismatch {

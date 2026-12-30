@@ -482,3 +482,127 @@ async fn policy_values_are_bound_not_spliced() {
         "no generated SQL may reach a response: {body}",
     );
 }
+
+// ---------------------------------------------------------------------------
+// Boolean composition against a policy
+// ---------------------------------------------------------------------------
+//
+// `or=` lets a caller write a disjunction. A policy is a conjunction applied on
+// top of it. These tests exist because getting that combination wrong does not
+// produce an error — it produces someone else's rows.
+
+#[tokio::test]
+async fn an_or_group_cannot_widen_a_policy() {
+    let f = fixture(&owner_policies()).await;
+    let (name, value) = f.ada.header();
+
+    // Ada asks for bob's rows OR anything at all. Both branches are hers to
+    // write; neither is hers to read.
+    let path = format!(
+        "/rest/v1/notes?or=(owner.eq.{},id.gte.0)",
+        urlencoding(&f.bob.id),
+    );
+    let (status, body) = f
+        .server
+        .request_with("GET", &path, None, &[(name, &value)])
+        .await;
+    assert_eq!(status, 200, "{body}");
+
+    let rows = json(&body);
+    let rows = rows.as_array().unwrap();
+    assert_eq!(
+        rows.len(),
+        1,
+        "an or-group returned rows the policy forbids: {body}",
+    );
+    assert_eq!(rows[0]["owner"], f.ada.id, "{body}");
+}
+
+#[tokio::test]
+async fn a_negated_filter_cannot_widen_a_policy() {
+    let f = fixture(&owner_policies()).await;
+    let (name, value) = f.ada.header();
+
+    // "Everything that is not mine" must be empty, not bob's row.
+    let path = format!("/rest/v1/notes?owner=not.eq.{}", urlencoding(&f.ada.id));
+    let (status, body) = f
+        .server
+        .request_with("GET", &path, None, &[(name, &value)])
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        json(&body).as_array().unwrap().len(),
+        0,
+        "a negated filter escaped the policy: {body}",
+    );
+}
+
+#[tokio::test]
+async fn an_or_group_cannot_widen_a_delete() {
+    let f = fixture(&owner_policies()).await;
+    let (name, value) = f.ada.header();
+
+    let path = format!(
+        "/rest/v1/notes?or=(owner.eq.{},id.gte.0)",
+        urlencoding(&f.bob.id),
+    );
+    let (status, body) = f
+        .server
+        .request_with(
+            "DELETE",
+            &path,
+            None,
+            &[(name, &value), ("Prefer", "return=representation")],
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+
+    let deleted = json(&body);
+    let deleted = deleted.as_array().unwrap();
+    assert_eq!(deleted.len(), 1, "{body}");
+    assert_eq!(deleted[0]["owner"], f.ada.id, "{body}");
+
+    // The row that matters: bob's must still be there.
+    let (bob_name, bob_value) = f.bob.header();
+    let (_, body) = f
+        .server
+        .request_with("GET", "/rest/v1/notes", None, &[(bob_name, &bob_value)])
+        .await;
+    assert_eq!(
+        json(&body).as_array().unwrap().len(),
+        1,
+        "an or-group deleted another account's row: {body}",
+    );
+}
+
+#[tokio::test]
+async fn a_group_is_still_a_filter_for_the_unfiltered_mutation_guard() {
+    let f = fixture(&owner_policies()).await;
+    let (name, value) = f.ada.header();
+
+    // A group satisfies the guard, so this is refused by the policy's reach
+    // rather than by the guard — but it must not be refused as *unfiltered*.
+    let (status, body) = f
+        .server
+        .request_with(
+            "DELETE",
+            "/rest/v1/notes?or=(id.eq.9998,id.eq.9999)",
+            None,
+            &[(name, &value), ("Prefer", "return=representation")],
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json(&body).as_array().unwrap().len(), 0, "{body}");
+}
+
+/// Percent-encodes the characters a UUID cannot contain but a test might.
+///
+/// Identifiers here are UUIDs, so this is a guard against a fixture change
+/// rather than a general encoder.
+fn urlencoding(value: &str) -> String {
+    assert!(
+        value.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'),
+        "this helper only handles UUID-shaped values, got `{value}`",
+    );
+    value.to_owned()
+}

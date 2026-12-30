@@ -52,6 +52,8 @@ the host. Internal failures are logged and returned as a generic 500.
 |---|---|---|
 | `undefined_table` | 404 | No such table, or the name is internal to ForgeDB |
 | `undefined_column` | 400 | The table has no such column |
+| `invalid_group` | 400 | An `and=`/`or=` group is malformed, empty, or holds a member that is not a condition |
+| `filter_too_deep` | 400 | Groups nested more than 8 levels |
 | `invalid_body` | 400 | Body is not valid JSON, not an object, empty, or holds an unsupported value |
 | `constraint_violation` | 409 | Unique, foreign-key, not-null or check constraint |
 | `database_busy` | 503 | Write lock held by another process beyond the busy timeout |
@@ -229,8 +231,8 @@ policy exists. Policies are declared in migrations; see `RLS_DESIGN.md`.
 
 ### Query grammar
 
-Applies to `GET`, `PATCH` and `DELETE`. Filters combine with **AND**; there is
-no `or` and no nesting, deferred until the flat grammar is proven.
+Applies to `GET`, `PATCH` and `DELETE`. Several parameters combine with
+**AND**; `and=`, `or=` and `not.` build anything else.
 
 #### Filters — `?column=operator.value`
 
@@ -253,11 +255,57 @@ matching everything.
 
 `is.` accepts `null`, `not.null`, `true`, `false` and nothing else.
 
+Any operator may be prefixed with `not.`: `?quantity=not.gte.10` is
+`NOT (quantity >= 10)`. The `not` in `is.not.null` belongs to the operator, so
+only a *leading* `not.` negates — `?note=not.is.null` and `?note=is.not.null`
+mean the same thing by different routes.
+
 `in.(...)` elements may be double-quoted to carry a comma: `in.("a,b",c)`. An
 empty list `in.()` is rejected rather than matching nothing.
 
 `neq` does not match rows where the column is NULL — SQL three-valued logic,
-same as PostgREST.
+same as PostgREST. The same applies to a negated filter: `NOT (col = x)` is
+NULL rather than true when `col` is NULL, so a NULL row satisfies neither
+`?col=eq.x` nor `?col=not.eq.x`.
+
+#### Boolean composition — `?and=(...)`, `?or=(...)`
+
+A group takes a comma-separated list of conditions in parentheses:
+
+| Parameter | Meaning |
+|---|---|
+| `?or=(a.eq.1,b.eq.2)` | `a = 1 OR b = 2` |
+| `?and=(a.eq.1,b.eq.2)` | `a = 1 AND b = 2` — the same as writing both as plain filters |
+| `?not.or=(a.eq.1,b.eq.2)` | `NOT (a = 1 OR b = 2)` |
+| `?not.and=(a.eq.1,b.eq.2)` | `NOT (a = 1 AND b = 2)` |
+
+Inside a group a condition is written `column.operator.value` — one string,
+because the column is no longer the parameter name. Nested groups drop the `=`:
+
+```
+?or=(name.eq.cherry,and(active.is.true,quantity.gte.10))
+```
+
+Groups and plain filters combine with AND, so
+`?active=is.true&or=(a.eq.1,b.eq.2)` means `active AND (a OR b)`.
+
+**A group is always bracketed in the generated SQL**, so a policy ANDed onto it
+constrains the whole group rather than one branch of it. That is the difference
+between `or` working and `or` being a row-level-security bypass; see
+[ADR-0029](DECISIONS.md).
+
+Groups may nest **8 levels deep**. Past that the request is refused with
+`filter_too_deep`, because the parser recurses on text the caller controls.
+
+An empty group — `?or=()` — is refused rather than silently matching nothing.
+Commas inside a quoted `in.` list do not split a group:
+`?or=(name.in.("a,b",c),id.eq.1)` has two members.
+
+A column whose name begins with `and`, `or` or `not` is still a column: a group
+is only recognised when a `(` follows the keyword. A column named exactly
+`and`, `or`, `select`, `order`, `limit` or `offset` cannot be filtered on
+directly, since the parameter name is taken — reach it inside a group instead,
+as `?and=(or.eq.1)`.
 
 **Operands are validated against the column's type.** `?id=eq.not-a-uuid` on a
 `UUID` column returns 400 `invalid_value`, rather than a query that silently
@@ -414,10 +462,9 @@ These renderings are verified against a real PostgreSQL instance; see
 
 ## Planned — no contract yet
 
-Boolean composition (`and`, `or`, `not`), bulk insert, upsert
-(`Prefer: resolution=merge-duplicates`), `Prefer: count=exact`, resource
-embedding, computed columns, and single-object responses
-(`Accept: application/vnd.pgrst.object+json`).
+Bulk insert, upsert (`Prefer: resolution=merge-duplicates`),
+`Prefer: count=exact`, resource embedding, computed columns, and single-object
+responses (`Accept: application/vnd.pgrst.object+json`).
 
 On the auth side: OAuth providers, magic links, MFA, email delivery, and user
 metadata beyond id, address and creation time.

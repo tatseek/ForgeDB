@@ -27,8 +27,10 @@ pub struct Filter {
 
 /// The comparisons ForgeDB supports.
 ///
-/// Flat only: there is no nesting and no `or`. Boolean composition is deferred
-/// until this grammar is proven, per the project specification.
+/// One operator compares one column to one operand. Combining comparisons is
+/// the job of [`Condition`], which keeps negation and grouping out of this
+/// enum: an operator that knew whether it was negated would have to be checked
+/// for it everywhere it is read.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Operator {
@@ -129,6 +131,27 @@ impl Operator {
     }
 }
 
+/// A boolean combination of filters.
+///
+/// The flat `column=operator.value` form produces a [`Condition::Filter`]; the
+/// `and=`, `or=` and `not.` parameters produce the compound forms.
+///
+/// This tree is the *caller's* condition and nothing else. A policy predicate
+/// is never folded into it, because the two are combined with AND when the
+/// statement is generated, and that combination is only safe while they remain
+/// separable. See [`crate::access::Predicate`] for the policy side.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Condition {
+    /// A single column comparison.
+    Filter(Filter),
+    /// Every member must hold.
+    All(Vec<Condition>),
+    /// At least one member must hold.
+    Any(Vec<Condition>),
+    /// The member must not hold.
+    Not(Box<Condition>),
+}
+
 /// Sort direction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
@@ -173,8 +196,8 @@ pub enum Returning {
 pub struct Query {
     /// Columns to return.
     pub selection: Selection,
-    /// Filters, combined with AND.
-    pub filters: Vec<Filter>,
+    /// The caller's condition, if any parameter supplied one.
+    pub condition: Option<Condition>,
     /// Ordering terms, applied in order.
     pub order: Vec<Ordering>,
     /// Maximum rows to return.
@@ -189,6 +212,6 @@ impl Query {
     /// Mutations consult this: an unfiltered `PATCH` or `DELETE` is refused
     /// rather than applied to every row.
     pub fn is_filtered(&self) -> bool {
-        !self.filters.is_empty()
+        self.condition.is_some()
     }
 }

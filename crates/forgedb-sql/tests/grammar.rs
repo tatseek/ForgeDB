@@ -10,9 +10,31 @@
 use forgedb_core::config::DatabaseConfig;
 use forgedb_db::{Database, Migration, Schema, Value};
 use forgedb_sql::{
-    Access, Operator, QueryError, Selection, build_delete, build_insert, build_select,
-    build_update, parse_query,
+    Access, Condition, Filter, MAX_DEPTH, Operator, Predicate, Query, QueryError, Selection,
+    build_delete, build_insert, build_select, build_update, parse_query,
 };
+
+/// Every filter in a parsed condition, in the order the tree holds them.
+///
+/// Tests that supply only flat filters do not care about the tree's shape, and
+/// should not be rewritten the next time it changes. Tests that *do* care
+/// assert on `query.condition` directly.
+fn flat(query: &Query) -> Vec<&Filter> {
+    fn walk<'a>(condition: &'a Condition, out: &mut Vec<&'a Filter>) {
+        match condition {
+            Condition::Filter(filter) => out.push(filter),
+            Condition::All(parts) | Condition::Any(parts) => {
+                parts.iter().for_each(|part| walk(part, out));
+            }
+            Condition::Not(inner) => walk(inner, out),
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(condition) = &query.condition {
+        walk(condition, &mut out);
+    }
+    out
+}
 
 const SCHEMA: &str = "CREATE TABLE items (
     id       INTEGER PRIMARY KEY,
@@ -21,7 +43,8 @@ const SCHEMA: &str = "CREATE TABLE items (
     quantity BIGINT NOT NULL DEFAULT 0,
     active   BOOLEAN NOT NULL DEFAULT 1,
     ref      UUID,
-    made_at  TIMESTAMPTZ
+    made_at  TIMESTAMPTZ,
+    ordered  BOOLEAN NOT NULL DEFAULT 0
 )";
 
 async fn schema() -> (Schema, tempfile::TempDir) {
@@ -78,13 +101,13 @@ async fn parses_each_supported_operator() {
         )
         .expect("all operators parse");
 
-        assert_eq!(query.filters.len(), 10);
+        assert_eq!(flat(&query).len(), 10);
         assert!(matches!(
-            query.filters[0].operator,
+            flat(&query)[0].operator,
             Operator::Eq(Value::Integer(1))
         ));
-        assert!(matches!(query.filters[6].operator, Operator::Like(ref p) if p == "%sam%"));
-        assert!(matches!(query.filters[8].operator, Operator::In(ref v) if v.len() == 3));
+        assert!(matches!(&flat(&query)[6].operator, Operator::Like(p) if p == "%sam%"));
+        assert!(matches!(&flat(&query)[8].operator, Operator::In(v) if v.len() == 3));
     });
 }
 
@@ -137,7 +160,7 @@ async fn filter_operands_are_validated_against_the_column_type() {
         )
         .unwrap();
         assert!(
-            matches!(&query.filters[0].operator, Operator::Eq(Value::Text(t))
+            matches!(&flat(&query)[0].operator, Operator::Eq(Value::Text(t))
                 if t == "550e8400-e29b-41d4-a716-446655440000"),
         );
     });
@@ -147,14 +170,14 @@ async fn filter_operands_are_validated_against_the_column_type() {
 async fn like_patterns_translate_wildcards_and_escape_literals() {
     with_items!(|table| {
         let query = parse_query(table, &pairs(&[("name", "like.*sam*")]), 1000).unwrap();
-        assert!(matches!(&query.filters[0].operator, Operator::Like(p) if p == "%sam%"));
+        assert!(matches!(&flat(&query)[0].operator, Operator::Like(p) if p == "%sam%"));
 
         // A literal percent must not become a wildcard.
         let query = parse_query(table, &pairs(&[("name", "like.100%")]), 1000).unwrap();
-        assert!(matches!(&query.filters[0].operator, Operator::Like(p) if p == "100\\%"));
+        assert!(matches!(&flat(&query)[0].operator, Operator::Like(p) if p == "100\\%"));
 
         let query = parse_query(table, &pairs(&[("name", "like.a_b")]), 1000).unwrap();
-        assert!(matches!(&query.filters[0].operator, Operator::Like(p) if p == "a\\_b"));
+        assert!(matches!(&flat(&query)[0].operator, Operator::Like(p) if p == "a\\_b"));
     });
 }
 
@@ -162,11 +185,11 @@ async fn like_patterns_translate_wildcards_and_escape_literals() {
 async fn in_lists_handle_quoting_and_reject_malformed_input() {
     with_items!(|table| {
         let query = parse_query(table, &pairs(&[("name", "in.(a,b,c)")]), 1000).unwrap();
-        assert!(matches!(&query.filters[0].operator, Operator::In(v) if v.len() == 3));
+        assert!(matches!(&flat(&query)[0].operator, Operator::In(v) if v.len() == 3));
 
         // A quoted element may contain a comma.
         let query = parse_query(table, &pairs(&[("name", "in.(\"a,b\",c)")]), 1000).unwrap();
-        match &query.filters[0].operator {
+        match &flat(&query)[0].operator {
             Operator::In(values) => {
                 assert_eq!(values.len(), 2);
                 assert_eq!(values[0], Value::Text("a,b".into()));
@@ -427,4 +450,263 @@ async fn identifiers_with_quotes_are_doubled_in_generated_sql() {
 
     assert!(statement.sql.contains("\"we\"\"ird\""), "{}", statement.sql);
     assert!(statement.sql.contains("\"od\"\"d\""), "{}", statement.sql);
+}
+
+// ---------------------------------------------------------------------------
+// Boolean composition
+// ---------------------------------------------------------------------------
+
+/// A policy narrow enough that widening it would be obvious in the SQL.
+fn only_ada() -> Access {
+    Access::Restricted(Predicate::Filter(Filter {
+        column: "name".to_owned(),
+        operator: Operator::Eq(Value::Text("ada".to_owned())),
+    }))
+}
+
+#[tokio::test]
+async fn an_or_group_parses_into_a_disjunction() {
+    with_items!(|table| {
+        let query = parse_query(
+            table,
+            &pairs(&[("or", "(name.eq.ada,quantity.gte.5)")]),
+            1000,
+        )
+        .expect("or group parses");
+
+        match query.condition.as_ref().expect("a condition") {
+            Condition::Any(parts) => {
+                assert_eq!(parts.len(), 2);
+                assert!(matches!(parts[0], Condition::Filter(_)));
+            }
+            other => panic!("expected Any, got {other:?}"),
+        }
+    });
+}
+
+#[tokio::test]
+async fn groups_nest_and_keep_their_shape() {
+    with_items!(|table| {
+        let query = parse_query(
+            table,
+            &pairs(&[("or", "(name.eq.ada,and(quantity.gte.5,active.is.true))")]),
+            1000,
+        )
+        .expect("nested group parses");
+
+        let Some(Condition::Any(parts)) = query.condition.as_ref() else {
+            panic!("expected Any, got {:?}", query.condition);
+        };
+        assert_eq!(parts.len(), 2);
+        let Condition::All(inner) = &parts[1] else {
+            panic!("expected a nested All, got {:?}", parts[1]);
+        };
+        assert_eq!(inner.len(), 2);
+    });
+}
+
+#[tokio::test]
+async fn not_negates_a_filter_and_a_whole_group() {
+    with_items!(|table| {
+        let query = parse_query(table, &pairs(&[("id", "not.eq.1")]), 1000).expect("not.eq parses");
+        let Some(Condition::Not(inner)) = query.condition.as_ref() else {
+            panic!("expected Not, got {:?}", query.condition);
+        };
+        assert!(matches!(**inner, Condition::Filter(_)));
+
+        let query = parse_query(table, &pairs(&[("not.or", "(id.eq.1,id.eq.2)")]), 1000)
+            .expect("not.or parses");
+        let Some(Condition::Not(inner)) = query.condition.as_ref() else {
+            panic!("expected Not, got {:?}", query.condition);
+        };
+        assert!(matches!(**inner, Condition::Any(_)));
+    });
+}
+
+#[tokio::test]
+async fn is_not_null_keeps_its_own_not() {
+    with_items!(|table| {
+        // `is.not.null` is one operator, not a negated `is.null`: only a
+        // *leading* `not.` negates.
+        let query = parse_query(table, &pairs(&[("note", "is.not.null")]), 1000).unwrap();
+        assert!(matches!(
+            query.condition,
+            Some(Condition::Filter(Filter {
+                operator: Operator::Is(forgedb_sql::IsOperand::NotNull),
+                ..
+            }))
+        ));
+
+        let query = parse_query(table, &pairs(&[("note", "not.is.null")]), 1000).unwrap();
+        assert!(matches!(query.condition, Some(Condition::Not(_))));
+    });
+}
+
+#[tokio::test]
+async fn several_parameters_still_combine_with_and() {
+    with_items!(|table| {
+        let query = parse_query(
+            table,
+            &pairs(&[("active", "is.true"), ("or", "(id.eq.1,id.eq.2)")]),
+            1000,
+        )
+        .expect("a filter beside a group parses");
+
+        let Some(Condition::All(parts)) = query.condition.as_ref() else {
+            panic!("expected All, got {:?}", query.condition);
+        };
+        assert_eq!(parts.len(), 2);
+        assert!(matches!(parts[0], Condition::Filter(_)));
+        assert!(matches!(parts[1], Condition::Any(_)));
+    });
+}
+
+/// The test this whole feature exists to be safe for.
+///
+/// `AND` binds tighter than `OR`. If the caller's disjunction were emitted
+/// without parentheses, `a OR b AND policy` would parse as `a OR (b AND
+/// policy)` and every row matching `a` would be returned regardless of the
+/// policy. The parentheses are the only thing preventing that.
+#[tokio::test]
+async fn a_group_is_parenthesised_so_a_policy_cannot_be_escaped() {
+    with_items!(|table| {
+        let query = parse_query(table, &pairs(&[("or", "(id.eq.1,id.eq.2)")]), 1000).unwrap();
+        let statement = build_select(table, &query, 100, &only_ada()).expect("statement builds");
+
+        assert!(
+            statement
+                .sql
+                .contains(r#"WHERE ("id" = ?1 OR "id" = ?2) AND "name" = ?3"#),
+            "the caller's OR must be bracketed before the policy is ANDed on: {}",
+            statement.sql,
+        );
+
+        // The same for a negated group, and for a mutation, where a bypass
+        // would not merely leak rows but change them.
+        let query = parse_query(table, &pairs(&[("not.or", "(id.eq.1,id.eq.2)")]), 1000).unwrap();
+        let statement = build_delete(table, &query, None, &only_ada()).expect("delete builds");
+        assert!(
+            statement
+                .sql
+                .contains(r#"WHERE NOT (("id" = ?1 OR "id" = ?2)) AND "name" = ?3"#),
+            "{}",
+            statement.sql,
+        );
+    });
+}
+
+#[tokio::test]
+async fn every_operand_in_a_group_is_still_bound() {
+    with_items!(|table| {
+        let query = parse_query(
+            table,
+            &pairs(&[("or", "(name.eq.'; DROP TABLE items; --,id.in.(1,2))")]),
+            1000,
+        )
+        .expect("a hostile-looking operand is data, not syntax");
+        let statement = build_select(table, &query, 100, &Access::Unrestricted).unwrap();
+
+        assert!(!statement.sql.contains("DROP"), "{}", statement.sql);
+        assert_eq!(statement.params.len(), 3);
+        assert_eq!(
+            statement.params[0],
+            Value::Text("'; DROP TABLE items; --".to_owned())
+        );
+    });
+}
+
+#[tokio::test]
+async fn nesting_deeper_than_the_cap_is_refused() {
+    with_items!(|table| {
+        let nest = |levels: usize| {
+            let mut inner = String::from("id.eq.1");
+            for _ in 0..levels {
+                inner = format!("and({inner})");
+            }
+            format!("({inner})")
+        };
+
+        // The top-level group is level one, so `MAX_DEPTH - 1` wrappers fit.
+        let deepest = nest(MAX_DEPTH - 1);
+        assert!(parse_query(table, &pairs(&[("or", &deepest)]), 1000).is_ok());
+
+        let too_deep = nest(MAX_DEPTH);
+        let error = parse_query(table, &pairs(&[("or", &too_deep)]), 1000)
+            .expect_err("one level past the cap must be refused");
+        assert!(
+            matches!(error, QueryError::FilterTooDeep { maximum } if maximum == MAX_DEPTH),
+            "got {error:?}",
+        );
+    });
+}
+
+#[tokio::test]
+async fn malformed_groups_are_refused() {
+    with_items!(|table| {
+        for bad in [
+            "id.eq.1",            // not parenthesised at all
+            "()",                 // empty
+            "(   )",              // empty but for spaces
+            "(id.eq.1",           // unclosed
+            "(id.eq.1,)",         // trailing separator
+            "(id.eq.1,,id.eq.2)", // empty member
+            "(noSuchColumn.eq.1)",
+            "(id.eq.1,and(id.eq.2)", // unbalanced nesting
+        ] {
+            assert!(
+                parse_query(table, &pairs(&[("or", bad)]), 1000).is_err(),
+                "`or={bad}` should be rejected",
+            );
+        }
+    });
+}
+
+#[tokio::test]
+async fn a_quoted_comma_does_not_split_a_group() {
+    with_items!(|table| {
+        let query = parse_query(
+            table,
+            &pairs(&[("or", "(name.in.(\"a,b\",c),id.eq.1)")]),
+            1000,
+        )
+        .expect("a quoted comma stays inside its list");
+
+        let Some(Condition::Any(parts)) = query.condition.as_ref() else {
+            panic!("expected Any, got {:?}", query.condition);
+        };
+        assert_eq!(
+            parts.len(),
+            2,
+            "the quoted comma must not have split a term"
+        );
+        let Condition::Filter(Filter {
+            operator: Operator::In(values),
+            ..
+        }) = &parts[0]
+        else {
+            panic!("expected an In filter, got {:?}", parts[0]);
+        };
+        assert_eq!(values.len(), 2);
+        assert_eq!(values[0], Value::Text("a,b".to_owned()));
+    });
+}
+
+#[tokio::test]
+async fn a_column_named_like_a_keyword_is_still_a_column() {
+    with_items!(|table| {
+        // `ordered` begins with `or`. It is a group only when a `(` follows.
+        let query = parse_query(table, &pairs(&[("ordered", "is.true")]), 1000)
+            .expect("a top-level filter on `ordered`");
+        assert!(matches!(query.condition, Some(Condition::Filter(_))));
+
+        let query = parse_query(table, &pairs(&[("or", "(ordered.is.true,id.eq.1)")]), 1000)
+            .expect("`ordered` inside a group");
+        let Some(Condition::Any(parts)) = query.condition.as_ref() else {
+            panic!("expected Any, got {:?}", query.condition);
+        };
+        assert!(matches!(
+            &parts[0],
+            Condition::Filter(Filter { column, .. }) if column == "ordered",
+        ));
+    });
 }

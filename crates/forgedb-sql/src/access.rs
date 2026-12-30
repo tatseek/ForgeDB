@@ -26,8 +26,12 @@ pub enum Access {
 
 /// A boolean condition over a row.
 ///
-/// Richer than the user-facing query grammar, which is a flat AND: policies
-/// need OR, because PostgreSQL combines several permissive policies with it.
+/// Parallel to the caller-facing [`crate::ast::Condition`], and deliberately a
+/// separate type. A policy carries [`Predicate::Always`] and
+/// [`Predicate::Never`] so that one which cannot match any row is refused
+/// before SQL is produced, and it has no negation, because a policy is written
+/// by an operator rather than parsed from a request. Keeping the two apart is
+/// what lets the generator bracket one against the other; see ADR-0029.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Predicate {
     /// Always true.

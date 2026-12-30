@@ -178,9 +178,20 @@ Full reference: [`docs/RLS_DESIGN.md`](docs/RLS_DESIGN.md) and
 
 ### Query grammar
 
-`eq`, `neq`, `gt`, `gte`, `lt`, `lte`, `like`, `ilike`, `in`, `is`, plus
-`select=`, `order=`, `limit=`, `offset=` and `Prefer: return=representation`.
-Filters combine with AND. Full reference: [`docs/API_SPEC.md`](docs/API_SPEC.md).
+`eq`, `neq`, `gt`, `gte`, `lt`, `lte`, `like`, `ilike`, `in`, `is`, any of them
+negatable with `not.`, plus `select=`, `order=`, `limit=`, `offset=` and
+`Prefer: return=representation`.
+
+Several parameters combine with AND. `and=`, `or=` and `not.` build the rest:
+
+```bash
+$ curl -s 'http://127.0.0.1:8080/rest/v1/people?or=(name.eq.Grace,and(active.is.true,age.gte.18))'
+```
+
+Groups nest 8 levels deep, and are always bracketed in the generated SQL so a
+row-level-security policy constrains the whole group rather than one branch of
+it ([ADR-0029](docs/DECISIONS.md)). Full reference:
+[`docs/API_SPEC.md`](docs/API_SPEC.md).
 
 ### Two things that differ from PostgREST
 
@@ -234,9 +245,8 @@ run exactly as they do for `curl` ([ADR-0026](docs/DECISIONS.md)).
 
 ### Not implemented yet
 
-Boolean composition (`and`/`or`/`not`), bulk insert, upsert, resource embedding,
-`select=alias:column`, and `Content-Range` counts. Reads are capped at 1000
-rows. These are absent rather than half-working: an unsupported request shape
+Bulk insert, upsert, resource embedding, `select=alias:column`, and
+`Content-Range` counts. Reads are capped at 1000 rows. These are absent rather than half-working: an unsupported request shape
 returns an actionable error instead of being guessed at.
 
 Also absent: OAuth providers, magic links, MFA, email delivery, an audit log,
@@ -363,7 +373,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-335 tests, including property-based suites over the binding and canonicalisation
+358 tests, including property-based suites over the binding and canonicalisation
 invariants, a log-capture test that fails if any credential reaches the log, and
 a durability test that kills a real server and checks every acknowledged row
 survived.

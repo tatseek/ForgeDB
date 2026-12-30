@@ -27,15 +27,15 @@ suite skips.
 | Integration | `forgedb-db/tests/database.rs` | 11 | CRUD, storage classes, constraints, transactions, concurrency, persistence, busy timeout |
 | Integration | `forgedb-db/tests/migrations.rs` | 10 | Apply-once, ordering, drift, rollback, directory loading, schema metadata |
 | Unit | `forgedb-sql/tests/types.rs` | 15 | Type mapping, canonicalisation, validation, rejection of unmapped types |
-| Unit | `forgedb-sql/tests/grammar.rs` | 15 | Every operator, `select`/`order`/`limit`/`offset`, SQL generation, binding, unfiltered-mutation refusal |
+| Unit | `forgedb-sql/tests/grammar.rs` | 26 | Every operator, `select`/`order`/`limit`/`offset`, SQL generation, binding, unfiltered-mutation refusal, boolean groups and the bracketing that keeps them inside a policy |
 | Compatibility | `forgedb-sql/tests/postgres_parity.rs` | 7 | ForgeDB output vs captured PostgreSQL output |
 | Integration | `forgedb-rest/tests/health.rs` | 5 | Health, path non-disclosure, routing, body limit, shutdown |
 | Integration | `forgedb-rest/tests/data.rs` | 17 | Write-then-read, error shapes, internal-table lockout, injection, type round-trips |
-| Integration | `forgedb-rest/tests/query.rs` | 17 | Filters, ordering, pagination, PATCH/DELETE, `Prefer`, grammar errors |
+| Integration | `forgedb-rest/tests/query.rs` | 25 | Filters, ordering, pagination, PATCH/DELETE, `Prefer`, grammar errors, `and`/`or`/`not` end to end including three-valued logic under negation |
 | Security | `forgedb-auth/tests/secrets.rs` | 17 | Hashing and salting, corrupt hashes, password and email policy, identifier uniqueness, token round-trip, `alg: none`, expiry, forged role claim, foreign issuer, key handling, `Debug` redaction |
 | Security | `forgedb-rls/tests/policy.rs` | 18 | Every fail-closed branch, permissive combination, `auth.*` resolution, `USING` vs `WITH CHECK`, grammar refusals, quote handling |
 | Security | `forgedb-rest/tests/auth.rs` | 16 | Signup, sign-in, enumeration parity, refresh rotation and replay, logout, recovery, reset, rate limiting, internal-table lockout, forged and tampered tokens |
-| Security | `forgedb-rest/tests/rls.rs` | 14 | Per-caller visibility, cross-account read/update/delete attempts, `WITH CHECK` rollback, service-role bypass and near-miss keys, locked tables, broken policies |
+| Security | `forgedb-rest/tests/rls.rs` | 18 | Per-caller visibility, cross-account read/update/delete attempts, `WITH CHECK` rollback, service-role bypass and near-miss keys, locked tables, broken policies, `or` groups and negation attempting to widen a policy |
 | Unit | `forgedb-migrate/src/verify.rs` | 5 | Target ordering: qualified terms, byte collation, `NULLS FIRST`, NULL vs empty string |
 | Security | `forgedb-migrate/src/tls.rs` | 4 | Flag resolution, a root certificate implying TLS, refusal of one that is not a certificate |
 | Unit | `forgedb-migrate/tests/schema.rs` | 22 | Introspection, type mapping and widenings, every refusal, DDL generation, identity detection, quoting |
@@ -52,7 +52,7 @@ suite skips.
 | Security | `forgedb-rest/tests/cors.rs` | 12 | Off by default, no reflection, near-miss origins, preflight contents, no credentials, CORS grants no access |
 | Security | `forgedb-rest/tests/tls.rs` | 13 | Off by default, real HTTPS, verified handshake, cleartext refused on the TLS port, every startup refusal, no key in any error |
 
-Total: 335 passing, 0 ignored. Without a PostgreSQL server, 10 of the 11 live
+Total: 358 passing, 0 ignored. Without a PostgreSQL server, 10 of the 11 live
 migration tests skip with a printed reason; the dry-run test needs no server.
 `scripts/postgres-test.sh` starts one and gives it a certificate, because the
 three TLS tests need a chain to verify rather than a server to reach.

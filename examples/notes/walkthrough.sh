@@ -129,13 +129,27 @@ note "nothing is ever spliced into the statement as text."
 show "GET /rest/v1/notes?title=like.*Engine*&pinned=is.true"
 call GET "/rest/v1/notes?select=title&title=like.*Engine*&pinned=is.true" "" "$ADA_TOKEN"
 
-step "9. A filter operand of the wrong type   (MUST FAIL)"
+step "9. Composing filters, and the line a group cannot cross"
+note "and=, or= and not. build conditions beyond a flat AND. The caller's"
+note "group is bracketed before the policy is ANDed onto it, so a disjunction"
+note "widens the search within Ada's own rows and never past them."
+show "GET /rest/v1/notes?or=(pinned.is.true,title.like.*COBOL*)"
+call GET "/rest/v1/notes?select=title&or=(pinned.is.true,title.like.*COBOL*)" "" "$ADA_TOKEN"
+case "$LAST_BODY" in
+    *"Analytical Engine"*) ;;
+    *) echo "EXPECTED Ada's pinned note in the union, got $LAST_BODY" >&2; exit 1 ;;
+esac
+case "$LAST_BODY" in
+    *COBOL*) echo "EXPECTED the or-group not to reach Grace's row, got $LAST_BODY" >&2; exit 1 ;;
+esac
+
+step "10. A filter operand of the wrong type   (MUST FAIL)"
 note "SQLite would happily compare a string to a number. ForgeDB checks the"
 note "operand against the column's declared type first."
 call GET "/rest/v1/notes?pinned=eq.banana" "" "$ADA_TOKEN"
 [ "$LAST_STATUS" = "400" ] || { echo "EXPECTED 400, got $LAST_STATUS" >&2; exit 1; }
 
-step "10. Updating, and trying to update someone else's"
+step "11. Updating, and trying to update someone else's"
 call PATCH "/rest/v1/notes?id=eq.11111111-1111-4111-8111-111111111111" \
     '{"body":"Note G, revised."}' "$ADA_TOKEN"
 note "Grace targets Ada's note. The policy makes it match no rows: 204, and"
@@ -145,24 +159,24 @@ call PATCH "/rest/v1/notes?id=eq.11111111-1111-4111-8111-111111111111" \
 printf '   Ada re-reads: '; call GET \
     "/rest/v1/notes?select=body&id=eq.11111111-1111-4111-8111-111111111111" "" "$ADA_TOKEN"
 
-step "11. An unfiltered DELETE   (MUST FAIL)"
+step "12. An unfiltered DELETE   (MUST FAIL)"
 note "A missing WHERE clause is the difference between deleting a row and"
 note "emptying a table, so ForgeDB requires a filter."
 call DELETE "/rest/v1/notes" "" "$ADA_TOKEN"
 [ "$LAST_STATUS" = "400" ] || { echo "EXPECTED 400, got $LAST_STATUS" >&2; exit 1; }
 
-step "12. Refreshing a session"
+step "13. Refreshing a session"
 note "Refresh tokens rotate: using one returns a new pair and retires the old."
 call POST "/auth/v1/token?grant_type=refresh_token" "{\"refresh_token\":\"$ADA_REFRESH\"}"
 ADA_TOKEN=$(field "$LAST_BODY" access_token)
 
-step "13. Replaying the spent refresh token   (MUST FAIL)"
+step "14. Replaying the spent refresh token   (MUST FAIL)"
 note "A token presented twice means one of the two holders is a thief, and"
 note "the server cannot tell which. It revokes the whole family."
 call POST "/auth/v1/token?grant_type=refresh_token" "{\"refresh_token\":\"$ADA_REFRESH\"}"
 [ "$LAST_STATUS" = "401" ] || { echo "EXPECTED 401, got $LAST_STATUS" >&2; exit 1; }
 
-step "14. The service role bypasses policy"
+step "15. The service role bypasses policy"
 note "A separate opaque key, not a claim inside a JWT. It is for an operator's"
 note "own tooling and must never reach a browser or a mobile app."
 call GET "/rest/v1/notes?select=title,owner&order=created.asc" "" ""
@@ -171,7 +185,7 @@ curl -s -w '\n%{http_code}' -H "apikey: $FORGEDB_SERVICE_ROLE_KEY" \
     "$BASE/rest/v1/notes?select=title&order=created.asc" | tr '\n' ' '
 printf '\n'
 
-step "15. A browser on another origin"
+step "16. A browser on another origin"
 note "forgedb.toml lists http://localhost:5173, so a page served there may read"
 note "responses. The preflight a browser sends first is answered:"
 printf '   preflight: '
@@ -196,7 +210,7 @@ note "And being listed grants nothing: without a token the policy still refuses.
 call GET "/rest/v1/notes" "" ""
 [ "$LAST_STATUS" = "403" ] || { echo "EXPECTED 403, got $LAST_STATUS" >&2; exit 1; }
 
-step "16. What the operator sees"
+step "17. What the operator sees"
 show "forgedb status"
 "$FORGEDB" status | sed 's/^/   /'
 show "forgedb inspect --counts"

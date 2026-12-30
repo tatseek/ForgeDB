@@ -395,3 +395,132 @@ async fn an_unsupported_method_reports_what_is_allowed() {
     );
     assert_eq!(json(&body)["code"], j!("method_not_allowed"));
 }
+
+// ---------------------------------------------------------------------------
+// Boolean composition
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn or_returns_the_union_of_its_branches() {
+    let server = seeded().await;
+    let (status, body) = server
+        .get_json("/rest/v1/items?or=(name.eq.apple,quantity.lt.5)&order=name.asc")
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(names(&body), vec!["Damson", "apple"]);
+}
+
+#[tokio::test]
+async fn a_group_nests_inside_a_group() {
+    let server = seeded().await;
+    let (_, body) = server
+        .get_json(
+            "/rest/v1/items?or=(name.eq.cherry,and(active.is.true,quantity.gte.10))&order=name.asc",
+        )
+        .await;
+    assert_eq!(names(&body), vec!["apple", "cherry"]);
+}
+
+#[tokio::test]
+async fn a_group_and_a_plain_filter_combine_with_and() {
+    let server = seeded().await;
+    let (_, body) = server
+        .get_json("/rest/v1/items?active=is.true&or=(name.eq.cherry,name.eq.apple)")
+        .await;
+    assert_eq!(
+        names(&body),
+        vec!["apple"],
+        "cherry is inactive, so the AND must exclude it",
+    );
+}
+
+#[tokio::test]
+async fn not_inverts_a_filter_and_a_group() {
+    let server = seeded().await;
+
+    let (_, body) = server
+        .get_json("/rest/v1/items?quantity=not.gte.10&order=name.asc")
+        .await;
+    assert_eq!(names(&body), vec!["Damson", "banana"]);
+
+    let (_, body) = server
+        .get_json("/rest/v1/items?not.or=(name.eq.apple,name.eq.banana)&order=name.asc")
+        .await;
+    assert_eq!(names(&body), vec!["Damson", "cherry"]);
+}
+
+/// `NOT (col = x)` is NULL, not true, when the column is NULL — so a NULL row
+/// is excluded by `eq` and by `not.eq` alike. PostgREST behaves the same way,
+/// and a row that vanished from both halves of a partition would otherwise look
+/// like a bug in whichever half the caller noticed first.
+#[tokio::test]
+async fn a_null_column_satisfies_neither_a_filter_nor_its_negation() {
+    let server = seeded().await;
+
+    let (_, body) = server.get_json("/rest/v1/items?note=eq.red").await;
+    assert_eq!(names(&body), vec!["apple"]);
+
+    let (_, body) = server
+        .get_json("/rest/v1/items?note=not.eq.red&order=name.asc")
+        .await;
+    assert_eq!(
+        names(&body),
+        vec!["Damson", "banana"],
+        "cherry has a NULL note and belongs to neither half",
+    );
+}
+
+#[tokio::test]
+async fn a_malformed_group_is_a_400_that_says_so() {
+    let server = seeded().await;
+
+    for bad in [
+        "/rest/v1/items?or=name.eq.apple",
+        "/rest/v1/items?or=()",
+        "/rest/v1/items?or=(name.eq.apple",
+    ] {
+        let (status, body) = server.get_json(bad).await;
+        assert_eq!(status, 400, "`{bad}` should be refused: {body}");
+        assert_eq!(body["code"], "invalid_group", "{body}");
+    }
+}
+
+#[tokio::test]
+async fn a_group_nested_past_the_cap_is_refused() {
+    let server = seeded().await;
+
+    let mut inner = String::from("id.eq.1");
+    for _ in 0..forgedb_sql::MAX_DEPTH {
+        inner = format!("and({inner})");
+    }
+    let (status, body) = server
+        .get_json(&format!("/rest/v1/items?or=({inner})"))
+        .await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["code"], "filter_too_deep", "{body}");
+}
+
+#[tokio::test]
+async fn a_patch_may_be_filtered_by_a_group() {
+    let server = seeded().await;
+
+    let (status, body) = server
+        .request_with(
+            "PATCH",
+            "/rest/v1/items?or=(name.eq.apple,name.eq.banana)",
+            Some(&j!({"active": false}).to_string()),
+            &[
+                ("Content-Type", "application/json"),
+                ("Prefer", "return=representation"),
+            ],
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let rows = json(&body);
+    assert_eq!(rows.as_array().unwrap().len(), 2, "{body}");
+
+    let (_, body) = server
+        .get_json("/rest/v1/items?active=is.false&order=name.asc")
+        .await;
+    assert_eq!(names(&body), vec!["apple", "banana", "cherry"]);
+}

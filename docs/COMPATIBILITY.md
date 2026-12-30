@@ -23,6 +23,12 @@ authentication with rotating refresh tokens, row-level security enforced on
 every data route, a verified migration to PostgreSQL, and a command-line tool
 covering the operational surface.
 
+**The query grammar composes.** `and=(...)`, `or=(...)` and `not.` build
+conditions beyond a flat conjunction, nesting up to eight levels. The caller's
+condition is bracketed in the generated SQL before a row-level-security
+predicate is ANDed onto it, so a disjunction constrains rows the policy already
+allows rather than escaping it. See [ADR-0029](DECISIONS.md).
+
 A table with no policy is **unrestricted**: row-level security is opt in, per
 table, through a migration. Until a project enables it, any caller can read and
 write that table — which is why ForgeDB binds loopback by default.
@@ -96,7 +102,8 @@ All tested by `crates/forgedb-sql/tests/grammar.rs` and
 | `ilike` | Supported | ASCII case-insensitive |
 | `in` | Supported | Quoted elements may contain commas; `in.()` rejected |
 | `is` | Supported | `null`, `not.null`, `true`, `false` |
-| `not`, `or`, `and`, nesting | **Planned** | Deferred until the flat grammar is proven |
+| `not.` prefix | Supported | On any operator; `is.not.null` keeps its own `not` |
+| `and=`, `or=`, `not.and=`, `not.or=` | Supported | Nesting capped at 8 levels ([ADR-0029](DECISIONS.md)) |
 | `fts`, `plfts`, `cs`, `cd`, `ov` | **Unsupported** | No full-text or range operators |
 
 | Parameter | Status | Differences |
@@ -113,6 +120,12 @@ All tested by `crates/forgedb-sql/tests/grammar.rs` and
 | Feature | Status | Test |
 |---|---|---|
 | Filters combine with AND | Supported | `query.rs::filters_combine_with_and` |
+| A group combines with a filter by AND | Supported | `query.rs::a_group_and_a_plain_filter_combine_with_and` |
+| Groups nest | Supported | `query.rs::a_group_nests_inside_a_group` |
+| A NULL satisfies neither a filter nor its negation | Supported | `query.rs::a_null_column_satisfies_neither_a_filter_nor_its_negation` |
+| A group is bracketed before a policy is ANDed on | Supported | `grammar.rs::a_group_is_parenthesised_so_a_policy_cannot_be_escaped` |
+| An `or` group cannot widen a policy | Supported | `rls.rs::an_or_group_cannot_widen_a_policy` |
+| Nesting past the cap is refused | Supported | `query.rs::a_group_nested_past_the_cap_is_refused` |
 | Operands validated against column type | Supported | `grammar.rs::filter_operands_are_validated_against_the_column_type` |
 | `select=` preserves requested column order | Supported | `query.rs::select_returns_only_the_requested_columns_in_order` |
 | Unqualified select uses schema column order | Supported | `grammar.rs::select_projects_named_columns_in_order` |

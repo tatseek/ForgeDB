@@ -25,11 +25,11 @@ pub mod types;
 
 pub use access::{Access, Predicate, RowView};
 pub use ast::{
-    Direction, Filter, IsOperand, Nulls, Operator, Ordering, Query, Returning, Selection,
+    Condition, Direction, Filter, IsOperand, Nulls, Operator, Ordering, Query, Returning, Selection,
 };
 pub use build::{Statement, build_delete, build_insert, build_select, build_update};
 pub use error::QueryError as Error;
 pub use error::{QueryError, Result};
 pub use guard::{CANONICAL_NOW, SchemaProblem, check_schema};
-pub use parse::parse_query;
+pub use parse::{MAX_DEPTH, parse_query};
 pub use types::{LogicalType, encode_hex, from_json, render_timestamp, to_json};

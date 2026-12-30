@@ -1241,3 +1241,75 @@ small CA and signs one, because the certificate chain is the thing under test
 and a service container cannot be given one. Three tests cover it, including a
 migration that is refused because the server could not be verified, which then
 asserts the target was left empty.
+
+---
+
+## ADR-0029 — The caller's condition is bracketed before a policy is applied
+
+**Date:** 2026-12-31 · **Status:** Accepted
+
+### Context
+
+Until now the query grammar was a flat conjunction: every filter ANDed with
+every other, and then with the row-level-security predicate. That is a safe
+shape by accident — a list of terms joined by `AND` cannot be reassociated into
+something weaker — and it was the reason boolean composition was deferred
+rather than the reason it was hard.
+
+`or=` removes that accident. `AND` binds tighter than `OR` in SQL, so a
+caller's disjunction emitted as bare text and joined to a policy produces:
+
+```sql
+WHERE owner = ?1 OR id >= ?2 AND owner = ?3
+          -- the caller's or --      -- the policy --
+```
+
+which SQL reads as `owner = ?1 OR (id >= ?2 AND owner = ?3)`. Every row
+matching the first branch is returned, whatever the policy says. The request
+succeeds, the status is 200, and the response contains other accounts' rows.
+Nothing in the system reports a fault.
+
+### Decision
+
+The caller's condition is a tree ([`Condition`]), parsed separately from the
+policy predicate and **rendered with parentheses around every compound form**.
+The two are joined with `AND` only at the moment the `WHERE` clause is written,
+and the policy is bracketed on its own side for the symmetrical reason.
+
+Negation is a node in that tree rather than a flag on `Operator`. An operator
+carrying its own negation would have to be checked for it at every point an
+operator is read — in SQL generation, in `WITH CHECK` evaluation, in any future
+reader — and the first place that forgot would fail open.
+
+Nesting is capped at **8 levels**. The parser recurses on caller-supplied text,
+and so does dropping the tree it builds, so depth is a denial-of-service
+parameter the caller would otherwise control. The check happens before
+recursing, so a query that is too deep is refused without first being built.
+
+### Alternatives considered
+
+- **Reuse the policy's `Predicate` type for caller conditions.** One type, one
+  renderer, and one bug away from a policy and a filter being indistinguishable
+  at the point where keeping them apart is the whole safety argument.
+- **Normalise the caller's condition into conjunctive normal form.** It would
+  make the parentheses unnecessary, at the cost of an expression rewriter
+  between the caller and the policy — considerably more code in which to make
+  exactly the mistake being avoided, and a query plan the caller did not write.
+- **Flatten a single-member group.** `or=(a.eq.1)` could collapse to a bare
+  filter. Left alone: the shape the caller wrote is the shape that is rendered,
+  and one less transformation sits between the request and the SQL.
+
+### Consequences
+
+Twenty-three tests, of which the load-bearing ones are a generation test
+asserting the exact bracketed SQL and an end-to-end test in which one account
+asks for another's rows through an `or` group and a `DELETE`. Both were
+confirmed to fail — the end-to-end one by returning the other account's row —
+when the parentheses are removed, which is the only evidence that either test
+is doing anything.
+
+A column named exactly `and` or `or` cannot be filtered on by parameter name,
+joining `select`, `order`, `limit` and `offset` in that respect; it remains
+reachable inside a group. A column whose name merely *begins* with a keyword is
+unaffected, because a group is recognised only when `(` follows.
+

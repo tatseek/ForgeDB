@@ -55,14 +55,15 @@ versioned and reviewed alongside the schema they protect.
 6. The same request returning different rows to each of them
 7. **Refused:** an anonymous caller reading the table
 8. Filtering and ordering with the PostgREST-shaped grammar
-9. **Refused:** a filter operand of the wrong type
-10. Updating, and an update of someone else's row quietly matching nothing
-11. **Refused:** a `DELETE` with no filter
-12. Refreshing a session
-13. **Refused:** replaying the spent refresh token
-14. The service role bypassing policy
-15. A browser on another origin: allowed, refused, and granted nothing by it
-16. `forgedb status` and `forgedb inspect`
+9. `or=` composing a union, and failing to reach another account's row
+10. **Refused:** a filter operand of the wrong type
+11. Updating, and an update of someone else's row quietly matching nothing
+12. **Refused:** a `DELETE` with no filter
+13. Refreshing a session
+14. **Refused:** replaying the spent refresh token
+15. The service role bypassing policy
+16. A browser on another origin: allowed, refused, and granted nothing by it
+17. `forgedb status` and `forgedb inspect`
 
 ## Then try
 

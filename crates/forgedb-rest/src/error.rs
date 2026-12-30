@@ -176,8 +176,18 @@ impl From<QueryError> for ApiError {
                     .with_hint("check the column name against the table")
             }
             QueryError::UnknownOperator { .. } => {
-                ApiError::new(StatusCode::BAD_REQUEST, "undefined_operator", message)
-                    .with_hint("supported: eq, neq, gt, gte, lt, lte, like, ilike, in, is")
+                ApiError::new(StatusCode::BAD_REQUEST, "undefined_operator", message).with_hint(
+                    "supported: eq, neq, gt, gte, lt, lte, like, ilike, in, is, \
+                         each optionally prefixed with not.",
+                )
+            }
+            QueryError::InvalidGroup { .. } => {
+                ApiError::new(StatusCode::BAD_REQUEST, "invalid_group", message)
+                    .with_hint("groups look like or=(status.eq.active,priority.gte.3)")
+            }
+            QueryError::FilterTooDeep { .. } => {
+                ApiError::new(StatusCode::BAD_REQUEST, "filter_too_deep", message)
+                    .with_hint("flatten the query, or split it into more than one request")
             }
             QueryError::UnsupportedType { .. } => {
                 ApiError::new(StatusCode::NOT_IMPLEMENTED, "unsupported_type", message).with_hint(

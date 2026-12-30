@@ -13,7 +13,7 @@
 use forgedb_db::{Table, Value};
 
 use crate::access::{Access, Predicate};
-use crate::ast::{Direction, Filter, IsOperand, Nulls, Operator, Query, Selection};
+use crate::ast::{Condition, Direction, Filter, IsOperand, Nulls, Operator, Query, Selection};
 use crate::error::{QueryError, Result};
 
 /// The escape character declared for `LIKE` patterns.
@@ -74,7 +74,12 @@ pub fn build_select(
         table.quoted_name()
     );
 
-    append_where(&mut sql, &query.filters, policy.as_ref(), &mut binder);
+    append_where(
+        &mut sql,
+        query.condition.as_ref(),
+        policy.as_ref(),
+        &mut binder,
+    );
     append_order(&mut sql, query);
 
     // Always bounded: without an explicit limit the default applies, so no
@@ -150,7 +155,12 @@ pub fn build_update(
         .collect();
 
     let mut sql = format!("UPDATE {} SET {}", table.quoted_name(), sets.join(", "));
-    append_where(&mut sql, &query.filters, policy.as_ref(), &mut binder);
+    append_where(
+        &mut sql,
+        query.condition.as_ref(),
+        policy.as_ref(),
+        &mut binder,
+    );
     append_returning(&mut sql, table, returning);
 
     Ok(Statement {
@@ -175,7 +185,12 @@ pub fn build_delete(
 
     let mut binder = Binder::default();
     let mut sql = format!("DELETE FROM {}", table.quoted_name());
-    append_where(&mut sql, &query.filters, policy.as_ref(), &mut binder);
+    append_where(
+        &mut sql,
+        query.condition.as_ref(),
+        policy.as_ref(),
+        &mut binder,
+    );
     append_returning(&mut sql, table, returning);
 
     Ok(Statement {
@@ -212,21 +227,25 @@ fn projection(table: &Table, selection: &Selection) -> String {
     }
 }
 
-/// Appends the WHERE clause: the caller's filters and the policy predicate,
+/// Appends the WHERE clause: the caller's condition and the policy predicate,
 /// combined with AND.
 ///
-/// The policy is parenthesised when compound, so a policy containing OR cannot
-/// widen the caller's filters.
+/// Both sides are parenthesised when compound. That is not cosmetic. `AND`
+/// binds tighter than `OR`, so an unparenthesised caller condition `a OR b`
+/// joined to a policy would read as `a OR (b AND policy)`, and every row
+/// matching `a` would escape the policy entirely. The parentheses are the only
+/// thing standing between `or=` and a silent row-level-security bypass; see
+/// ADR-0029.
 fn append_where(
     sql: &mut String,
-    filters: &[Filter],
+    condition: Option<&Condition>,
     policy: Option<&Predicate>,
     binder: &mut Binder,
 ) {
-    let mut clauses: Vec<String> = filters
-        .iter()
-        .map(|filter| clause(filter, binder))
-        .collect();
+    let mut clauses: Vec<String> = Vec::new();
+    if let Some(condition) = condition {
+        clauses.push(render_condition(condition, binder));
+    }
     if let Some(predicate) = policy {
         clauses.push(render(predicate, binder));
     }
@@ -235,6 +254,35 @@ fn append_where(
     }
     sql.push_str(" WHERE ");
     sql.push_str(&clauses.join(" AND "));
+}
+
+/// Renders the caller's condition, parenthesising every compound form.
+///
+/// A bare [`Condition::Filter`] needs no parentheses — it carries no operator
+/// that `AND` could bind away from — but every form that joins or negates
+/// does. See [`append_where`] for why that matters.
+fn render_condition(condition: &Condition, binder: &mut Binder) -> String {
+    match condition {
+        Condition::Filter(filter) => clause(filter, binder),
+        Condition::All(parts) => {
+            let rendered: Vec<String> = parts
+                .iter()
+                .map(|part| render_condition(part, binder))
+                .collect();
+            format!("({})", rendered.join(" AND "))
+        }
+        Condition::Any(parts) => {
+            let rendered: Vec<String> = parts
+                .iter()
+                .map(|part| render_condition(part, binder))
+                .collect();
+            format!("({})", rendered.join(" OR "))
+        }
+        // SQL's three-valued logic is left alone: `NOT (col = ?)` is NULL, not
+        // true, when the column is NULL, so such a row is excluded by `eq` and
+        // by `not.eq` alike. PostgREST behaves the same way.
+        Condition::Not(inner) => format!("NOT ({})", render_condition(inner, binder)),
+    }
 }
 
 /// Renders a policy predicate, parenthesising compound forms.
